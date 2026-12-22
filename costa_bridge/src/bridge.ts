@@ -126,6 +126,15 @@ export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIR
         : { confirmed: true, ms: 0, values: device.state.values };
     },
 
+    /** Accenderla vuol dire affidarle tutte le luci, anche quelle regolate a mano prima. */
+    setSmart(on: boolean) {
+      store.setSmart(on);
+      if (!on) return;
+      store.clearManual();
+      applied.clear();
+      scenes.clear();
+    },
+
     ambient(hour = new Date().getHours()) {
       return {
         enabled: store.smart(),

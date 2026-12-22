@@ -140,6 +140,16 @@ test('la tonalità intelligente agisce una volta sola e solo se accesa', async (
   assert.equal(calls.at(-1)!.data.color_temp_kelvin, 4000);
 });
 
+test('riaccendendo la tonalità intelligente riprende le lampade regolate a mano', async () => {
+  await command('set_brightness', { value: 90 });
+  const start = calls.length;
+  await bridge.smartLight(9);
+  assert.equal(calls.length, start);
+  bridge.setSmart(true);
+  await bridge.smartLight(9);
+  assert.equal(calls.length, start + 1);
+});
+
 test('preset: fasce, meteo e validazione', async () => {
   assert.deepEqual([slotAt(6), slotAt(7), slotAt(23)], ['notte', 'mattina', 'notte']);
   assert.equal(weatherGroup('exceptional'), null);

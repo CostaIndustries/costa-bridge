@@ -57,7 +57,7 @@ export function createApi({ apiKey, version, bridge, store }: ApiOptions) {
       }
       case 'PUT /v1/ambient': {
         const input = await body(req);
-        if (typeof input.enabled === 'boolean') store.setSmart(input.enabled);
+        if (typeof input.enabled === 'boolean') bridge.setSmart(input.enabled);
         else {
           const preset = parsePreset(input);
           if (!preset) throw new CommandError(400, 'Preset non valido');

@@ -77,6 +77,7 @@ export function openStore(path: string) {
           .all()
           .map(row => row.device as string)
       ),
+    clearManual: () => void db.exec('delete from manual'),
     setManual(device: string, manual: boolean) {
       db.prepare(
         manual ? 'insert or ignore into manual values (?)' : 'delete from manual where device = ?'
