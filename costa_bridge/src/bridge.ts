@@ -16,6 +16,7 @@ export interface HomeAssistant {
 const MANUAL_BY_ACTION: Record<string, boolean> = {
   set_brightness: true,
   apply_scene: true,
+  set_tone: true,
   set_auto: false,
 };
 
@@ -119,7 +120,7 @@ export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIR
       }
       if (action === 'apply_scene') {
         scenes.set(device.id, (params as { scene: string }).scene);
-      } else if (action === 'set_auto') scenes.delete(device.id);
+      } else if (action === 'set_auto' || action === 'set_tone') scenes.delete(device.id);
       // `set_auto` cambia solo il bridge: non c'è nulla da aspettare.
       return call
         ? confirm(device.id, String(action), params)

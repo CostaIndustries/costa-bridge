@@ -29,6 +29,7 @@ export const COMMANDS: Record<DeviceKind, Record<string, Check>> = {
   light: {
     ...power,
     set_brightness: range(1, 100),
+    set_tone: range(1800, 6500),
     // Il sito risolve lo scenario in colore e intensità; il nome serve solo a mostrarlo.
     apply_scene: ({ scene, color, brightness }) =>
       typeof scene === 'string' &&

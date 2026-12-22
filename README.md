@@ -19,7 +19,7 @@ Ogni richiesta porta `Authorization: Bearer <api_key>`. Errori: `{ "error": "...
 | `GET /v1/ambient` | `{ enabled, current: { slot, weather }, slots: [{ id, from, to }], presets }` |
 | `PUT /v1/ambient` `{ enabled }` oppure `{ slot, weather, kelvin, brightness }` | `{ ok }` |
 
-Azioni ammesse (`src/catalog.ts`): luce `turn_on`, `turn_off`, `set_brightness {value}`,
+Azioni ammesse (`src/catalog.ts`): luce `turn_on`, `turn_off`, `set_brightness {value}`, `set_tone {value}` (kelvin),
 `apply_scene {scene, color, brightness}`, `set_auto`; termostato `set_setpoint {value}`,
 `set_mode {mode}`; altoparlante `announce {message}`, `set_volume {value}`, `media {command}`,
 `do_not_disturb {on}`; TV `turn_on`, `turn_off`, `set_volume`, `set_source {source}`; console

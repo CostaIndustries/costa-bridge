@@ -1,4 +1,5 @@
 // Da comando del catalogo a chiamata di servizio di Home Assistant.
+import { toneData } from './tone.ts';
 import { parseCommand } from './catalog.ts';
 import type { Values } from './contract.ts';
 import type { BridgeDevice } from './devices.ts';
@@ -27,6 +28,9 @@ export function confirmation(action: string, params: unknown): ((v: Values) => b
       return v => v.on === false;
     case 'set_brightness':
       return v => v.on === true && near(v.brightness, p.value, 3);
+    case 'set_tone':
+      // Per l'ambra a colori la lampada non riporta i kelvin: basta che sia accesa.
+      return v => v.on === true && (Number(p.value) < 2700 || near(v.kelvin, p.value, 150));
     case 'apply_scene':
       return v => v.on === true && near(v.brightness, p.brightness, 3);
     case 'set_setpoint':
@@ -78,6 +82,8 @@ export function serviceCall(
       return call(`homeassistant.${action}`);
     case 'set_brightness':
       return call('light.turn_on', { brightness_pct: clean.value });
+    case 'set_tone':
+      return call('light.turn_on', toneData(Number(clean.value)));
     case 'apply_scene':
       return call('light.turn_on', {
         rgb_color: rgb(String(clean.color)),

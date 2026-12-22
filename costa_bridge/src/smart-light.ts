@@ -3,6 +3,7 @@ import { slotAt, weatherGroup } from './ambient.ts';
 import type { AmbientPreset } from './contract.ts';
 import type { ServiceCall } from './commands.ts';
 import type { BridgeDevice } from './devices.ts';
+import { toneData } from './tone.ts';
 
 interface Input {
   enabled: boolean;
@@ -39,7 +40,7 @@ export function smartLightCalls(
         service: 'light.turn_on',
         data: {
           entity_id: lamp.entities.main,
-          color_temp_kelvin: preset.kelvin,
+          ...toneData(preset.kelvin),
           brightness_pct: preset.brightness,
         },
       },

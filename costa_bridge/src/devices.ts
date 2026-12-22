@@ -80,6 +80,7 @@ function mainValues(kind: DeviceKind, { state, attributes }: HaState) {
     return {
       on,
       brightness: on && attributes.brightness ? Math.round(attributes.brightness / 2.55) : null,
+      kelvin: on ? (attributes.color_temp_kelvin ?? null) : null,
     };
   }
   if (kind === 'thermostat') {

@@ -150,6 +150,13 @@ test('riaccendendo la tonalità intelligente riprende le lampade regolate a mano
   assert.equal(calls.length, start + 1);
 });
 
+test('tonalità: bianco in kelvin, ambra a colori sotto i 2700 K', async () => {
+  await command('set_tone', { value: 4000 });
+  assert.equal(calls.at(-1)!.data.color_temp_kelvin, 4000);
+  await command('set_tone', { value: 1800 });
+  assert.deepEqual(calls.at(-1)!.data.rgb_color, [255, 122, 26]);
+});
+
 test('preset: fasce, meteo e validazione', async () => {
   assert.deepEqual([slotAt(6), slotAt(7), slotAt(23)], ['notte', 'mattina', 'notte']);
   assert.equal(weatherGroup('exceptional'), null);
