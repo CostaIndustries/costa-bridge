@@ -1,0 +1,144 @@
+// Da entità di Home Assistant ai dispositivi della pagina Casa.
+import type { DeviceKind, Values } from './contract.ts';
+
+export interface HaState {
+  entity_id: string;
+  state: string;
+  attributes: Record<string, any>;
+}
+
+export interface HaEntity {
+  entity_id: string;
+  device: string;
+  area: string | null;
+  name: string | null;
+  model: string | null;
+  manufacturer: string | null;
+  firmware: string | null;
+}
+
+export interface BridgeDevice {
+  id: string;
+  name: string;
+  room: string;
+  kind: DeviceKind;
+  info: Record<string, string>;
+  state: { values: Values; online: boolean };
+  /** Entità da usare nei comandi. */
+  entities: { main: string; notify?: string; dnd?: string };
+}
+
+const SENSOR_KEYS: Record<string, string> = {
+  temperature: 'temperature',
+  humidity: 'humidity',
+  aqi: 'aqi',
+  pm25: 'pm25',
+  pm10: 'pm10',
+  volatile_organic_compounds: 'voc',
+  volatile_organic_compounds_parts: 'voc',
+  carbon_monoxide: 'co',
+  battery: 'battery',
+};
+const AIR_KEYS = ['aqi', 'pm25', 'pm10', 'voc', 'co'];
+const UNAVAILABLE = ['unavailable', 'unknown'];
+
+const domain = (id: string) => id.split('.')[0];
+
+function kindAndMain(
+  entity: HaEntity,
+  states: HaState[],
+  values: Record<string, unknown>
+): { kind: DeviceKind; main: HaState } | null {
+  const first = (name: string) => states.find(state => domain(state.entity_id) === name);
+  const light = first('light');
+  if (light) return { kind: 'light', main: light };
+  const climate = first('climate');
+  if (climate) return { kind: 'thermostat', main: climate };
+  const vacuum = first('vacuum');
+  if (vacuum) return { kind: 'vacuum', main: vacuum };
+  const maker = `${entity.manufacturer ?? ''} ${entity.model ?? ''}`.toLowerCase();
+  const player = first('media_player');
+  if (/playstation|ps5/.test(maker)) {
+    const main = player ?? first('switch') ?? states[0];
+    return { kind: 'console', main };
+  }
+  if (player) {
+    return { kind: maker.includes('amazon') && !values.aqi ? 'speaker' : 'tv', main: player };
+  }
+  if (AIR_KEYS.some(key => key in values)) return { kind: 'air', main: states[0] };
+  const other = first('switch') ?? first('sensor') ?? first('binary_sensor');
+  return other ? { kind: 'generic', main: other } : null;
+}
+
+function mainValues(kind: DeviceKind, { state, attributes }: HaState) {
+  if (kind === 'light') {
+    const on = state === 'on';
+    return {
+      on,
+      brightness: on && attributes.brightness ? Math.round(attributes.brightness / 2.55) : null,
+    };
+  }
+  if (kind === 'thermostat') {
+    return {
+      mode: state,
+      temperature: attributes.current_temperature ?? null,
+      setpoint: attributes.temperature ?? null,
+      humidity: attributes.current_humidity ?? null,
+    };
+  }
+  if (kind === 'tv' || kind === 'speaker' || kind === 'console') {
+    return {
+      on: !['off', 'standby', ...UNAVAILABLE].includes(state),
+      volume: attributes.volume_level == null ? null : Math.round(attributes.volume_level * 100),
+      source: attributes.source ?? null,
+      sources: attributes.source_list?.join('|') ?? null,
+    };
+  }
+  return { status: state };
+}
+
+export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDevice[] {
+  const byId = new Map(states.map(state => [state.entity_id, state]));
+  const groups = new Map<string, HaEntity[]>();
+  for (const entity of entities) {
+    if (byId.has(entity.entity_id)) {
+      groups.set(entity.device, [...(groups.get(entity.device) ?? []), entity]);
+    }
+  }
+
+  return [...groups].flatMap(([id, group]) => {
+    const own = group.map(entity => byId.get(entity.entity_id)!);
+    const values: Values = {};
+    for (const { state, attributes } of own) {
+      const key = SENSOR_KEYS[attributes.device_class];
+      const number = Number(state);
+      if (key && state !== '' && Number.isFinite(number)) values[key] = number;
+    }
+    const found = kindAndMain(group[0], own, values);
+    if (!found) return [];
+
+    const { kind, main } = found;
+    for (const [key, value] of Object.entries(mainValues(kind, main))) {
+      if (value !== null) values[key] = value;
+    }
+    const notify = own.find(state => /^notify\..*(announce|speak)/.test(state.entity_id));
+    const dnd = own.find(state => /^switch\..*do_not_disturb/.test(state.entity_id));
+    if (dnd) values.dnd = dnd.state === 'on';
+
+    const { name, area, model, manufacturer, firmware } = group[0];
+    const info = { Produttore: manufacturer, Modello: model, Firmware: firmware };
+    return [
+      {
+        id,
+        name: name ?? main.entity_id,
+        room: area ?? 'Altro',
+        kind,
+        info: Object.fromEntries(
+          Object.entries(info).filter((entry): entry is [string, string] => !!entry[1])
+        ),
+        state: { values, online: !UNAVAILABLE.includes(main.state) },
+        entities: { main: main.entity_id, notify: notify?.entity_id, dnd: dnd?.entity_id },
+      },
+    ];
+  });
+}

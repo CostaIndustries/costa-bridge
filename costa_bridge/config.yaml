@@ -1,0 +1,16 @@
+name: COSTA bridge
+slug: costa_bridge
+version: 0.1.0
+description: API di casa per costaindustries.org, davanti a Home Assistant
+# Immagine pubblicata dalla CI con il tag uguale a `version`.
+image: ghcr.io/costaindustries/costa-bridge
+arch: [aarch64]
+init: false
+boot: auto
+homeassistant_api: true
+ports:
+  8099/tcp: 8099
+options:
+  api_key: ''
+schema:
+  api_key: password

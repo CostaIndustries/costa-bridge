@@ -1,0 +1,39 @@
+// Home Assistant via API REST, attraverso il supervisore dell'add-on.
+import type { HaEntity, HaState } from './devices.ts';
+import type { ServiceCall } from './commands.ts';
+
+// Entità con il loro dispositivo e area: l'API degli stati non li riporta. I servizi di sistema
+// (entry_type) restano fuori.
+const ENTITIES_TEMPLATE = `
+{%- set out = namespace(list=[]) -%}
+{%- for s in states -%}
+{%- set d = device_id(s.entity_id) -%}
+{%- if d and not device_attr(d, 'entry_type') -%}
+{%- set out.list = out.list + [{'entity_id': s.entity_id, 'device': d, 'area': area_name(s.entity_id),
+'name': device_attr(d, 'name_by_user') or device_attr(d, 'name'), 'model': device_attr(d, 'model'),
+'manufacturer': device_attr(d, 'manufacturer'), 'firmware': device_attr(d, 'sw_version')}] -%}
+{%- endif -%}
+{%- endfor -%}
+{{ out.list | tojson }}`;
+
+export function homeAssistant(baseUrl: string, token: string) {
+  const request = async (path: string, body?: unknown): Promise<Response> => {
+    const response = await fetch(`${baseUrl}/api/${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Home Assistant HTTP ${response.status} su ${path}`);
+    return response;
+  };
+
+  return {
+    states: async () => (await request('states')).json() as Promise<HaState[]>,
+    entities: async () =>
+      (await request('template', { template: ENTITIES_TEMPLATE })).json() as Promise<HaEntity[]>,
+    call: async ({ service, data }: ServiceCall) => {
+      await request(`services/${service.replace('.', '/')}`, data);
+    },
+  };
+}
