@@ -27,7 +27,7 @@ export interface BridgeDevice {
   /** Stato non letto dal dispositivo ma dedotto dall'ultimo comando. */
   assumed: boolean;
   /** Entità da usare nei comandi. */
-  entities: { main: string; notify?: string; dnd?: string };
+  entities: { main: string; notify?: string; dnd?: string; map?: string };
 }
 
 const SENSOR_KEYS: Record<string, string> = {
@@ -135,6 +135,16 @@ export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDev
     const media = Object.entries(MEDIA_FEATURES).filter(([, bit]) => features & bit);
     if (kind === 'speaker' && media.length) values.media = media.map(([name]) => name).join('|');
 
+    // Robot: stanze della mappa in uso (`id:nome`, separate da `|`) e immagine della mappa.
+    const map = kind === 'vacuum' ? find(/^camera\..*_map$/) : undefined;
+    if (map) values.map = true;
+    if (kind === 'vacuum') {
+      const rooms: { id: number; name: string }[] =
+        main.attributes.rooms?.[main.attributes.selected_map] ?? [];
+      if (rooms.length)
+        values.rooms = rooms.map(r => `${r.id}:${r.name.replace(/[|:]/g, ' ')}`).join('|');
+    }
+
     const { name, area, model, manufacturer, firmware } = group[0];
     const info = { Produttore: manufacturer, Modello: model, Firmware: firmware };
     return [
@@ -148,7 +158,7 @@ export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDev
         ),
         state: { values, online: !UNAVAILABLE.includes(main.state) },
         assumed: main.attributes.assumed_state === true,
-        entities: { main: main.entity_id, notify: notify?.entity_id, dnd: dnd?.entity_id },
+        entities: { main: main.entity_id, notify: notify?.entity_id, dnd: dnd?.entity_id, map: map?.entity_id },
       },
     ];
   });

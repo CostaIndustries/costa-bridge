@@ -39,6 +39,13 @@ export function confirmation(action: string, params: unknown): ((v: Values) => b
       return v => v.source === p.source;
     case 'do_not_disturb':
       return v => v.dnd === p.on;
+    case 'start':
+    case 'clean_rooms':
+      return v => v.status === 'cleaning';
+    case 'pause':
+      return v => v.status === 'paused';
+    case 'return_to_base':
+      return v => v.status === 'returning' || v.status === 'docked';
     default:
       return null;
   }
@@ -92,6 +99,14 @@ export function serviceCall(
       return call('notify.send_message', { message: clean.message }, need(notify));
     case 'do_not_disturb':
       return call(`switch.turn_${clean.on ? 'on' : 'off'}`, {}, need(dnd));
+    case 'clean_rooms': {
+      const known = String(device.state.values.rooms ?? '')
+        .split('|')
+        .map(room => room.split(':')[0]);
+      const ids = String(clean.rooms).split(',');
+      if (!ids.every(id => known.includes(id))) throw new Error('stanza sconosciuta');
+      return call('dreame_vacuum.vacuum_clean_segment', { segments: ids.map(Number) });
+    }
     default:
       // start, pause, return_to_base
       return call(`vacuum.${action}`);

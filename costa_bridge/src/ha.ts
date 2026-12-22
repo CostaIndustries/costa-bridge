@@ -32,6 +32,12 @@ export function homeAssistant(baseUrl: string, token: string) {
     states: async () => (await request('states')).json() as Promise<HaState[]>,
     entities: async () =>
       (await request('template', { template: ENTITIES_TEMPLATE })).json() as Promise<HaEntity[]>,
+    /** Immagine di una camera come data URL. */
+    image: async (entity: string) => {
+      const response = await request(`camera_proxy/${entity}`);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return `data:${response.headers.get('content-type')};base64,${bytes.toString('base64')}`;
+    },
     call: async ({ service, data }: ServiceCall) => {
       await request(`services/${service.replace('.', '/')}`, data);
     },

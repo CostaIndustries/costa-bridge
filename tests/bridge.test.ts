@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
 import { slotAt, weatherGroup, DEFAULT_PRESETS } from '../costa_bridge/src/ambient.ts';
 import { createApi } from '../costa_bridge/src/api.ts';
+import { serviceCall } from '../costa_bridge/src/commands.ts';
 import { createBridge } from '../costa_bridge/src/bridge.ts';
 import type { ServiceCall } from '../costa_bridge/src/commands.ts';
 import { buildDevices } from '../costa_bridge/src/devices.ts';
@@ -26,6 +27,7 @@ const ha = {
     { entity_id: 'weather.casa', state: 'sunny', attributes: {} },
   ],
   call: async (call: ServiceCall) => void calls.push(call),
+  image: async () => 'data:image/png;base64,AA==',
 };
 const store = openStore(':memory:');
 const bridge = createBridge(ha, store, 0);
@@ -100,6 +102,23 @@ test('un Echo in italiano: annunci, non disturbare e solo i comandi che ha', () 
   assert.equal(echo.entities.notify, 'notify.e_annuncio');
   assert.equal(echo.entities.dnd, 'switch.e_non_disturbare');
   assert.equal(echo.state.values.media, undefined);
+});
+
+test('robot: mappa e pulizia delle sole stanze che conosce', () => {
+  const ids = ['vacuum.r', 'camera.r_map', 'camera.r_map_1'];
+  const rooms = { 'Map 1': [{ id: 1, name: 'Bagno' }, { id: 3, name: 'Salotto' }] };
+  const [robot] = buildDevices(
+    ids.map(id => entity(id, 'r')),
+    ids.map(entity_id => ({
+      entity_id,
+      state: 'docked',
+      attributes: { rooms, selected_map: 'Map 1' },
+    }))
+  );
+  assert.equal(robot.entities.map, 'camera.r_map');
+  assert.equal(robot.state.values.rooms, '1:Bagno|3:Salotto');
+  assert.deepEqual(serviceCall(robot, 'clean_rooms', { rooms: '1,3' })!.data.segments, [1, 3]);
+  assert.throws(() => serviceCall(robot, 'clean_rooms', { rooms: '9' }));
 });
 
 test('fuori catalogo non arriva a Home Assistant', async () => {

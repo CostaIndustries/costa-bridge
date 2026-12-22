@@ -42,6 +42,8 @@ export function createApi({ apiKey, version, bridge, store }: ApiOptions) {
         return { version };
       case 'GET /v1/devices':
         return bridge.snapshot();
+      case 'GET /v1/map':
+        return bridge.map(param('device'));
       case 'GET /v1/ambient':
         return bridge.ambient();
       case 'GET /v1/history': {

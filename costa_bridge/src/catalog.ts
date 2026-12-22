@@ -52,7 +52,14 @@ export const COMMANDS: Record<DeviceKind, Record<string, Check>> = {
   },
   tv: { ...power, set_volume: range(0, 100), set_source: text('source', 60) },
   console: power,
-  vacuum: { start: none, pause: none, return_to_base: none },
+  vacuum: {
+    start: none,
+    pause: none,
+    return_to_base: none,
+    // Identificativi delle stanze sulla mappa del robot, separati da virgola.
+    clean_rooms: ({ rooms }) =>
+      typeof rooms === 'string' && /^\d{1,3}(,\d{1,3}){0,15}$/.test(rooms) ? { rooms } : null,
+  },
   generic: {},
 };
 

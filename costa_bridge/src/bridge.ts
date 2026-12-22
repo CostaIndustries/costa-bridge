@@ -9,6 +9,7 @@ export interface HomeAssistant {
   states(): Promise<HaState[]>;
   entities(): Promise<HaEntity[]>;
   call(call: ServiceCall): Promise<void>;
+  image(entity: string): Promise<string>;
 }
 
 // Azioni che sospendono o riattivano la Tonalità intelligente sulla lampada.
@@ -84,6 +85,12 @@ export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIR
           };
         }),
       };
+    },
+
+    async map(id: string) {
+      const entity = devices.get(id)?.entities.map;
+      if (!entity) throw new CommandError(404, 'Mappa non disponibile');
+      return { image: await ha.image(entity) };
     },
 
     async command(id: unknown, action: unknown, params: unknown) {
