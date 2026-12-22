@@ -78,6 +78,17 @@ test('il comando dice se il dispositivo ha risposto', async () => {
   assert.deepEqual(off.values, { on: true, brightness: 50 });
 });
 
+test('un dispositivo che non risponde non sembra la casa spenta', async () => {
+  const call = ha.call;
+  ha.call = async () => {
+    throw new Error('timeout');
+  };
+  const res = await command('turn_off', {});
+  ha.call = call;
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).confirmed, false);
+});
+
 test('fuori catalogo non arriva a Home Assistant', async () => {
   const before_ = calls.length;
   assert.equal((await command('unlock', {})).status, 400);

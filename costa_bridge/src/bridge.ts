@@ -95,7 +95,17 @@ export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIR
       } catch (error) {
         throw new CommandError(400, (error as Error).message);
       }
-      if (call) await ha.call(call);
+      const started = Date.now();
+      if (call) {
+        try {
+          await ha.call(call);
+        } catch (error) {
+          // Il dispositivo non ha risposto: la sua scheda lo deve dire, non è un guasto della casa.
+          console.error('HOME_BRIDGE_DEGRADED step=command', (error as Error).message);
+          const { values } = device.state;
+          return { confirmed: false, ms: Date.now() - started, values };
+        }
+      }
       if (Object.hasOwn(MANUAL_BY_ACTION, String(action))) {
         store.setManual(device.id, MANUAL_BY_ACTION[String(action)]);
         applied.delete(device.id);
