@@ -1,6 +1,6 @@
 // Il servizio: tiene l'ultima lettura di Home Assistant, esegue i comandi, campiona lo storico.
 import { slotAt, SLOTS, weatherGroup } from './ambient.ts';
-import { serviceCall, type ServiceCall } from './commands.ts';
+import { confirmation, serviceCall, type ServiceCall } from './commands.ts';
 import { buildDevices, type BridgeDevice, type HaEntity, type HaState } from './devices.ts';
 import { smartLightCalls } from './smart-light.ts';
 import type { Store } from './store.ts';
@@ -27,26 +27,51 @@ export class CommandError extends Error {
   }
 }
 
-export function createBridge(ha: HomeAssistant, store: Store) {
+const CONFIRM_MS = 6000;
+const POLL_MS = 500;
+
+export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIRM_MS) {
   let devices = new Map<string, BridgeDevice>();
   let weather: string | null = null;
   let readAt: string | null = null;
   const applied = new Map<string, string>();
   const scenes = new Map<string, string>();
 
+  async function refresh() {
+    const [entities, states] = await Promise.all([ha.entities(), ha.states()]);
+    weather = states.find(state => state.entity_id.startsWith('weather.'))?.state ?? null;
+    devices = new Map(buildDevices(entities, states).map(device => [device.id, device]));
+    readAt = new Date().toISOString();
+  }
+
+  /**
+   * Rilegge finché lo stato riflette il comando. `confirmed` è `null` se non si può sapere:
+   * stato solo presunto da Home Assistant, o azione che il dispositivo non riporta.
+   */
+  async function confirm(id: string, action: string, params: unknown) {
+    const reached = confirmation(action, params);
+    const started = Date.now();
+    for (;;) {
+      await refresh();
+      const device = devices.get(id);
+      const values = device?.state.values ?? {};
+      const unknown = !reached || !device || device.assumed;
+      const confirmed = unknown ? null : device.state.online && reached(values);
+      if (confirmed !== false || Date.now() - started >= confirmMs) {
+        return { confirmed, ms: Date.now() - started, values };
+      }
+      await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    }
+  }
+
   return {
-    async refresh() {
-      const [entities, states] = await Promise.all([ha.entities(), ha.states()]);
-      weather = states.find(state => state.entity_id.startsWith('weather.'))?.state ?? null;
-      devices = new Map(buildDevices(entities, states).map(device => [device.id, device]));
-      readAt = new Date().toISOString();
-    },
+    refresh,
 
     snapshot() {
       const manual = store.manual();
       return {
         weather,
-        devices: [...devices.values()].map(({ entities: _, state, ...device }) => {
+        devices: [...devices.values()].map(({ entities: _, assumed: _a, state, ...device }) => {
           const scene = scenes.get(device.id);
           return {
             ...device,
@@ -78,6 +103,10 @@ export function createBridge(ha: HomeAssistant, store: Store) {
       if (action === 'apply_scene') {
         scenes.set(device.id, (params as { scene: string }).scene);
       } else if (action === 'set_auto') scenes.delete(device.id);
+      // `set_auto` cambia solo il bridge: non c'è nulla da aspettare.
+      return call
+        ? confirm(device.id, String(action), params)
+        : { confirmed: true, ms: 0, values: device.state.values };
     },
 
     ambient(hour = new Date().getHours()) {

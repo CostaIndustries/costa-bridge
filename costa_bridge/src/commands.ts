@@ -1,5 +1,6 @@
 // Da comando del catalogo a chiamata di servizio di Home Assistant.
 import { parseCommand } from './catalog.ts';
+import type { Values } from './contract.ts';
 import type { BridgeDevice } from './devices.ts';
 
 export interface ServiceCall {
@@ -10,6 +11,38 @@ export interface ServiceCall {
 const MEDIA = { play: 'media_play', pause: 'media_pause', next: 'media_next_track' } as const;
 
 const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+
+/**
+ * Come riconoscere nello stato letto che il comando è arrivato; `null` se il dispositivo non lo
+ * riporta (annunci, comandi multimediali, aspirapolvere).
+ */
+export function confirmation(action: string, params: unknown): ((v: Values) => boolean) | null {
+  const p = (params ?? {}) as Record<string, unknown>;
+  const near = (value: unknown, target: unknown, slack: number) =>
+    typeof value === 'number' && Math.abs(value - Number(target)) <= slack;
+  switch (action) {
+    case 'turn_on':
+      return v => v.on === true;
+    case 'turn_off':
+      return v => v.on === false;
+    case 'set_brightness':
+      return v => v.on === true && near(v.brightness, p.value, 3);
+    case 'apply_scene':
+      return v => v.on === true && near(v.brightness, p.brightness, 3);
+    case 'set_setpoint':
+      return v => v.setpoint === Number(p.value);
+    case 'set_mode':
+      return v => v.mode === p.mode;
+    case 'set_volume':
+      return v => near(v.volume, p.value, 2);
+    case 'set_source':
+      return v => v.source === p.source;
+    case 'do_not_disturb':
+      return v => v.dnd === p.on;
+    default:
+      return null;
+  }
+}
 
 /**
  * Chiamata da fare, `null` se non serve toccare il dispositivo (`set_auto`). Un comando fuori

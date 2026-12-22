@@ -28,10 +28,9 @@ interface ApiOptions {
   version: string;
   bridge: Bridge;
   store: Store;
-  homeIps: () => string[];
 }
 
-export function createApi({ apiKey, version, bridge, store, homeIps }: ApiOptions) {
+export function createApi({ apiKey, version, bridge, store }: ApiOptions) {
   if (apiKey.length < 32) throw new Error('api_key deve avere almeno 32 caratteri');
   const expected = digest(`Bearer ${apiKey}`);
 
@@ -40,7 +39,7 @@ export function createApi({ apiKey, version, bridge, store, homeIps }: ApiOption
     const param = (name: string) => url.searchParams.get(name) ?? '';
     switch (`${req.method} ${url.pathname}`) {
       case 'GET /v1/health':
-        return { version, homeIps: homeIps() };
+        return { version };
       case 'GET /v1/devices':
         return bridge.snapshot();
       case 'GET /v1/ambient':
@@ -52,8 +51,7 @@ export function createApi({ apiKey, version, bridge, store, homeIps }: ApiOption
       }
       case 'POST /v1/commands': {
         const { device, action, params } = await body(req);
-        await bridge.command(device, action, params);
-        return { ok: true };
+        return { ok: true, ...(await bridge.command(device, action, params)) };
       }
       case 'PUT /v1/ambient': {
         const input = await body(req);

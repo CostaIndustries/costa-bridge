@@ -11,9 +11,9 @@ Ogni richiesta porta `Authorization: Bearer <api_key>`. Errori: `{ "error": "...
 
 | Richiesta | Risposta |
 |---|---|
-| `GET /v1/health` | `{ version, homeIps }` |
+| `GET /v1/health` | `{ version }` |
 | `GET /v1/devices` | `{ weather, devices: [{ id, name, room, kind, info, manual, state: { values, online, read_at } }] }` |
-| `POST /v1/commands` `{ device, action, params }` | `{ ok }`; 400 non ammesso, 404 sconosciuto, 502 non eseguito |
+| `POST /v1/commands` `{ device, action, params }` | `{ ok, confirmed, ms, values }` (`confirmed`: `null` se il dispositivo non riporta l'esito); 400 non ammesso, 404 sconosciuto, 502 non eseguito |
 | `GET /v1/history?device&metric&range=24h\|7d\|30d\|1y` | `{ points: [{ ts, min, avg, max }] }` |
 | `GET /v1/ambient` | `{ enabled, current: { slot, weather }, slots: [{ id, from, to }], presets }` |
 | `PUT /v1/ambient` `{ enabled }` oppure `{ slot, weather, kelvin, brightness }` | `{ ok }` |

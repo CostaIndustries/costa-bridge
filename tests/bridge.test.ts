@@ -27,8 +27,8 @@ const ha = {
   call: async (call: ServiceCall) => void calls.push(call),
 };
 const store = openStore(':memory:');
-const bridge = createBridge(ha, store);
-const server = createApi({ apiKey: KEY, version: 't', bridge, store, homeIps: () => [] });
+const bridge = createBridge(ha, store, 0);
+const server = createApi({ apiKey: KEY, version: 't', bridge, store });
 let base = '';
 
 before(async () => {
@@ -46,7 +46,7 @@ const command = (action: string, params: object, device = 'lamp') =>
 test('senza la chiave giusta non risponde', async () => {
   assert.equal((await request('/v1/devices', {}, 'x'.repeat(32))).status, 401);
   assert.throws(() =>
-    createApi({ apiKey: 'corta', version: '', bridge, store, homeIps: () => [] })
+    createApi({ apiKey: 'corta', version: '', bridge, store })
   );
 });
 
@@ -68,6 +68,14 @@ test('uno scenario arriva a Home Assistant e sospende l’automatismo', async ()
   assert.equal(store.manual().has('lamp'), true);
   await command('set_auto', {});
   assert.equal(store.manual().has('lamp'), false);
+});
+
+test('il comando dice se il dispositivo ha risposto', async () => {
+  const reply = async (action: string, params: object) => (await command(action, params)).json();
+  assert.equal((await reply('turn_on', {})).confirmed, true);
+  const off = await reply('turn_off', {});
+  assert.equal(off.confirmed, false);
+  assert.deepEqual(off.values, { on: true, brightness: 50 });
 });
 
 test('fuori catalogo non arriva a Home Assistant', async () => {

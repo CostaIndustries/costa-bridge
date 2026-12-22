@@ -24,6 +24,8 @@ export interface BridgeDevice {
   kind: DeviceKind;
   info: Record<string, string>;
   state: { values: Values; online: boolean };
+  /** Stato non letto dal dispositivo ma dedotto dall'ultimo comando. */
+  assumed: boolean;
   /** Entità da usare nei comandi. */
   entities: { main: string; notify?: string; dnd?: string };
 }
@@ -137,6 +139,7 @@ export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDev
           Object.entries(info).filter((entry): entry is [string, string] => !!entry[1])
         ),
         state: { values, online: !UNAVAILABLE.includes(main.state) },
+        assumed: main.attributes.assumed_state === true,
         entities: { main: main.entity_id, notify: notify?.entity_id, dnd: dnd?.entity_id },
       },
     ];
