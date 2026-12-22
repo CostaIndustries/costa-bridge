@@ -64,6 +64,7 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          # `docker push` falliva su GHCR con "unknown blob": pubblica buildx, senza attestazioni.
+          # Il motore di Docker falliva su GHCR con "unknown blob": carica direttamente BuildKit.
+          docker buildx create --use --driver docker-container
           docker buildx build --provenance=false --push -f Dockerfile \
             --build-arg BUILD_VERSION="$VERSION" -t "$IMAGE:$VERSION" .
