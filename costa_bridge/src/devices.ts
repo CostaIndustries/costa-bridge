@@ -42,6 +42,8 @@ const SENSOR_KEYS: Record<string, string> = {
   battery: 'battery',
 };
 const AIR_KEYS = ['aqi', 'pm25', 'pm10', 'voc', 'co'];
+// Bit di `supported_features` di un media_player.
+const MEDIA_FEATURES = { play: 16384, pause: 1, next: 32 };
 const UNAVAILABLE = ['unavailable', 'unknown'];
 
 const domain = (id: string) => id.split('.')[0];
@@ -123,9 +125,15 @@ export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDev
     for (const [key, value] of Object.entries(mainValues(kind, main))) {
       if (value !== null) values[key] = value;
     }
-    const notify = own.find(state => /^notify\..*(announce|speak)/.test(state.entity_id));
-    const dnd = own.find(state => /^switch\..*do_not_disturb/.test(state.entity_id));
+    // Home Assistant compone gli identificativi nella lingua del sistema: inglese o italiano.
+    const find = (pattern: RegExp) => own.find(state => pattern.test(state.entity_id));
+    const notify = find(/^notify\..*_(announce|annuncio)$/) ?? find(/^notify\..*_(speak|parla)$/);
+    const dnd = find(/^switch\..*(do_not_disturb|non_disturbare)$/);
     if (dnd) values.dnd = dnd.state === 'on';
+    // Solo i comandi multimediali che il dispositivo dichiara di avere.
+    const features = Number(main.attributes.supported_features ?? 0);
+    const media = Object.entries(MEDIA_FEATURES).filter(([, bit]) => features & bit);
+    if (kind === 'speaker' && media.length) values.media = media.map(([name]) => name).join('|');
 
     const { name, area, model, manufacturer, firmware } = group[0];
     const info = { Produttore: manufacturer, Modello: model, Firmware: firmware };

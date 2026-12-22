@@ -5,6 +5,7 @@ import { slotAt, weatherGroup, DEFAULT_PRESETS } from '../costa_bridge/src/ambie
 import { createApi } from '../costa_bridge/src/api.ts';
 import { createBridge } from '../costa_bridge/src/bridge.ts';
 import type { ServiceCall } from '../costa_bridge/src/commands.ts';
+import { buildDevices } from '../costa_bridge/src/devices.ts';
 import { openStore } from '../costa_bridge/src/store.ts';
 
 const KEY = 'k'.repeat(32);
@@ -87,6 +88,18 @@ test('un dispositivo che non risponde non sembra la casa spenta', async () => {
   ha.call = call;
   assert.equal(res.status, 200);
   assert.equal((await res.json()).confirmed, false);
+});
+
+test('un Echo in italiano: annunci, non disturbare e solo i comandi che ha', () => {
+  const ids = ['media_player.e', 'notify.e_parla', 'notify.e_annuncio', 'switch.e_non_disturbare'];
+  const [echo] = buildDevices(
+    ids.map(id => ({ ...entity(id, 'echo'), manufacturer: 'Amazon' })),
+    ids.map(entity_id => ({ entity_id, state: 'off', attributes: { supported_features: 5644 } }))
+  );
+  assert.equal(echo.kind, 'speaker');
+  assert.equal(echo.entities.notify, 'notify.e_annuncio');
+  assert.equal(echo.entities.dnd, 'switch.e_non_disturbare');
+  assert.equal(echo.state.values.media, undefined);
 });
 
 test('fuori catalogo non arriva a Home Assistant', async () => {
