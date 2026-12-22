@@ -28,8 +28,8 @@ Un cambiamento incompatibile richiede `/v2`.
 
 ## Installazione
 
-1. Home Assistant → Add-on → Archivi: aggiungere questo repository (privato: serve un token di sola
-   lettura) e il registro `ghcr.io` (token con `read:packages`).
+1. Home Assistant → Add-on → Archivi: aggiungere questo repository. L'immagine viene
+   costruita sul Pi, non servono token.
 2. Installare «COSTA bridge», impostare `api_key` (almeno 32 caratteri casuali), avviare e attivare
    l'aggiornamento automatico.
 3. Tunnel: l'indirizzo pubblico va inoltrato a `http://homeassistant:8099`.

@@ -1,4 +1,4 @@
-# Sulla PR: controlli, build e versione nuova. Su main: pubblica, e Home Assistant aggiorna l'add-on.
+# Controlli, build di prova e, sulle PR, versione nuova. L'immagine la costruisce Home Assistant.
 name: CI
 
 on:
@@ -16,11 +16,6 @@ jobs:
     name: 📦 Immagine arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: write
-    env:
-      IMAGE: ghcr.io/costaindustries/costa-bridge-addon
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,16 +50,4 @@ jobs:
       - name: 🔨 Build
         env:
           VERSION: ${{ steps.version.outputs.value }}
-        run: docker build -f Dockerfile --build-arg BUILD_VERSION="$VERSION" -t "$IMAGE:$VERSION" .
-
-      - name: 🚀 Pubblica
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        env:
-          VERSION: ${{ steps.version.outputs.value }}
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          # Il motore di Docker falliva su GHCR con "unknown blob": carica direttamente BuildKit.
-          docker buildx create --use --driver docker-container
-          docker buildx build --provenance=false --push -f Dockerfile \
-            --build-arg BUILD_VERSION="$VERSION" -t "$IMAGE:$VERSION" .
+        run: docker build --build-arg BUILD_VERSION="$VERSION" costa_bridge

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
-import { slotAt, weatherGroup, DEFAULT_PRESETS } from '../src/ambient.ts';
-import { createApi } from '../src/api.ts';
-import { createBridge } from '../src/bridge.ts';
-import type { ServiceCall } from '../src/commands.ts';
-import { openStore } from '../src/store.ts';
+import { slotAt, weatherGroup, DEFAULT_PRESETS } from '../costa_bridge/src/ambient.ts';
+import { createApi } from '../costa_bridge/src/api.ts';
+import { createBridge } from '../costa_bridge/src/bridge.ts';
+import type { ServiceCall } from '../costa_bridge/src/commands.ts';
+import { openStore } from '../costa_bridge/src/store.ts';
 
 const KEY = 'k'.repeat(32);
 const calls: ServiceCall[] = [];

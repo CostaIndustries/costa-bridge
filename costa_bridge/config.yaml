@@ -2,8 +2,6 @@ name: COSTA bridge
 slug: costa_bridge
 version: 0.1.0
 description: API di casa per costaindustries.org, davanti a Home Assistant
-# Immagine pubblicata dalla CI con il tag uguale a `version`.
-image: ghcr.io/costaindustries/costa-bridge-addon
 arch: [aarch64]
 init: false
 boot: auto
