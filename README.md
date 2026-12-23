@@ -16,7 +16,7 @@ Ogni richiesta porta `Authorization: Bearer <api_key>`. Errori: `{ "error": "...
 | `POST /v1/commands` `{ device, action, params }` | `{ ok, confirmed, pending, ms, values }` (`confirmed`: `null` se il dispositivo non riporta l'esito; `pending`: dopo 15 s si risponde ma il lavoro prosegue); 400 non ammesso, 404 sconosciuto, 502 non eseguito |
 | `POST /v1/netatmo` | Notifiche di Netatmo: l'unico indirizzo senza chiave, vale la firma `X-Netatmo-secret` controllata da `costa_smarther`. `{ ok }`; 403 firma assente o falsa, 413 oltre 64 KB, 429 oltre 60 al minuto |
 | `GET /v1/map?device` | `{ image }` (data URL della mappa del robot); 404 se non c'è |
-| `GET /v1/music` | `{ available, id, values, targets: [{ name, via, device?, group, online }], command }`: Spotify, dove si può suonare (`via`: `spotify` o `alexa`) e l'ultimo comando |
+| `GET /v1/music` | `{ available, id, values, targets: [{ name, device, group, online }], command }`: Spotify, gli Echo dove suonare e l'ultimo comando |
 | `GET /v1/music/library` | `{ items: [{ uri, title, image }], stale }`: playlist dell'utente; `stale` se sono le ultime lette; 409 se non sono mai state lette |
 | `GET /v1/history?device&metric&range=24h\|7d\|30d\|1y` | `{ points: [{ ts, min, avg, max }] }` |
 | `GET /v1/lists` | `{ lists: [{ id, items: [{ id, text, done }] }] }`: liste di Alexa, lette al momento |
@@ -38,7 +38,7 @@ Azioni ammesse (`src/catalog.ts`):
 - aspirapolvere: `start`, `pause`, `stop`, `return_to_base`, `locate`, `clean_rooms {rooms: "1,3"}`,
   `clean_spot {x, y}` e `clean_zone {x0, y0, x1, y1}` in pixel della mappa;
 - Alexa: `list_add {list, item}`, `list_done {list, item, on}`, `list_remove {list, item}`;
-- musica (`device`: `music`): `play {target, uri?, title?}`, `media {command}`, `set_volume {value}`;
+- musica (`device`: `music`): `play {target, title}`, `media {command}`, `set_volume {value}`;
 - tutti: `set_feature {feature, value}`.
 
 ### Funzioni
@@ -66,12 +66,17 @@ Se la lampada dichiara il falso, la verifica non può accorgersene.
 
 ## Musica
 
-`src/music.ts`: Spotify sugli Echo, attraverso l'integrazione Spotify di Home Assistant. Se Spotify vede
-l'altoparlante, i comandi vanno a Spotify; altrimenti la richiesta è una frase detta ad Alexa
-(«riproduci … da Spotify su …»), che vuole il `title` e può capire un altro brano. I comandi partono
-uno alla volta: di più volumi in attesa vale l'ultimo, i cambi di brano si fanno tutti. Prima di ognuno
-si rilegge lo stato e dopo si verifica dispositivo e brano; se non torna si riprova una volta sola (mai
-un cambio di brano). Un Echo muto dentro un gruppo non si può riconoscere: Alexa non lo riporta.
+`src/music.ts`: Spotify sugli Echo, con un solo flusso. **Alexa avvia sempre**, su qualunque Echo o
+gruppo, con una frase («riproduci … da Spotify su …»): `title` è ciò che si direbbe a voce e Alexa può
+capire un altro brano. **Poi comanda Spotify**: brano, volume, pausa. Lo spostamento fatto da Spotify
+non si usa, perché la musica può tornare sull'altoparlante di prima.
+
+I comandi partono uno alla volta: di più volumi in attesa vale l'ultimo, i cambi di brano si fanno
+tutti. Prima di ognuno si rilegge lo stato e dopo si verifica dispositivo e brano; se non torna si
+riprova una volta, due per un avvio (mai un cambio di brano). Un avvio vale solo se regge per due
+letture vere: Home Assistant rilegge Spotify al più ogni 10 s e intanto ripete lo stato di prima. Il
+volume è quello dell'Echo che suona, perché Spotify ne riporta uno vecchio. Un Echo muto dentro un
+gruppo non si può riconoscere: Alexa non lo riporta.
 
 ## Lampade Govee H6008 via Bluetooth
 

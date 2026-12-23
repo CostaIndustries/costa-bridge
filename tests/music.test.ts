@@ -6,12 +6,23 @@ import type { ServiceCall } from '../costa_bridge/src/sender.ts';
 import { openStore } from '../costa_bridge/src/store.ts';
 
 type Fault = 'lose' | 'fail' | undefined;
+const READ_EVERY_MS = 25;
 const PLAYLIST = 'spotify:playlist:37i9dQZF1DXcBWIGoYBM5M';
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** `real` è ciò che suona; Home Assistant lo riporta solo dopo una rilettura. */
-function house({ fault = (_: ServiceCall, _i: number): Fault => undefined, options = {} } = {}) {
+function house({
+  fault = (_: ServiceCall, _i: number): Fault => undefined,
+  bounces = 0,
+  options = {},
+} = {}) {
   const real = { state: 'paused', source: 'Ovunque', track: 1, position: 40, volume: 0.3 };
+  let readAt = Date.now();
+  const readNow = () => {
+    shown = { ...real };
+    readAt = Date.now();
+  };
+  const echoVolumes: Record<string, number> = {};
   let shown = { ...real };
   const calls: ServiceCall[] = [];
   const flight = { now: 0, max: 0 };
@@ -48,12 +59,18 @@ function house({ fault = (_: ServiceCall, _i: number): Fault => undefined, optio
                 source_list: ['Echo Dot Bagno', 'Ovunque', 'Telefono'],
                 media_content_id: `spotify:track:${shown.track}`,
                 media_position: shown.position,
+                media_position_updated_at: new Date(readAt).toISOString(),
                 volume_level: shown.volume,
               },
             }
-          : { entity_id, state: online.echo ? 'idle' : 'unavailable', attributes: {} }
+          : {
+              entity_id,
+              state: online.echo ? 'idle' : 'unavailable',
+              attributes: { volume_level: echoVolumes[entity_id] },
+            }
       ),
-    update: async () => void (shown = { ...real }),
+    // Home Assistant non rilegge a ogni richiesta: intanto ripete lo stato di prima.
+    update: async () => void (Date.now() - readAt >= READ_EVERY_MS && readNow()),
     call: async (call: ServiceCall) => {
       const { service, data } = call;
       const result = fault(call, calls.length);
@@ -64,18 +81,21 @@ function house({ fault = (_: ServiceCall, _i: number): Fault => undefined, optio
       if (result === 'fail') throw new Error('Home Assistant HTTP 500');
       if (result === 'lose') return;
       const name = service.split('.')[1];
-      if (name === 'select_source') real.source = String(data.source);
-      if (name === 'media_play' || name === 'play_media') real.state = 'playing';
+      if (name === 'media_play') real.state = 'playing';
       if (name === 'media_pause') real.state = 'paused';
       if (name === 'volume_set') real.volume = Number(data.volume_level);
-      if (['media_next_track', 'play_media', 'send_text_command'].includes(name)) {
+      if (['media_next_track', 'send_text_command'].includes(name)) {
         real.track++;
         real.position = 0;
       }
       if (name === 'send_text_command') {
+        const from = real.source;
         real.state = 'playing';
         real.source = / su (.+)$/.exec(String(data.text_command))?.[1] ?? String(data.device_id);
+        // Visto dal vivo: risulta sul nuovo altoparlante, e poco dopo è di nuovo su quello di prima.
+        if (bounces-- > 0) setTimeout(() => (real.source = from), 3);
       }
+      readNow();
     },
     image: async () => '',
     query: async (): Promise<Record<string, unknown>> => ({
@@ -86,13 +106,16 @@ function house({ fault = (_: ServiceCall, _i: number): Fault => undefined, optio
   };
   const bridge = createBridge(ha, openStore(':memory:'), {
     pollMs: 1,
+    carefulPollMs: 1,
+    gapMs: 1,
     retryMs: [1, 1, 1],
     musicReadMs: 0,
-    musicVerifyMs: 25,
+    musicVerifyMs: 150,
+    settleMs: 15,
     ...options,
   });
   const names = () => calls.map(({ service }) => service.split('.')[1]);
-  return { bridge, calls, names, real, flight, online };
+  return { bridge, calls, names, real, flight, online, echoVolumes };
 }
 const start = async (options?: Parameters<typeof house>[0]) => {
   const h = house(options);
@@ -100,50 +123,64 @@ const start = async (options?: Parameters<typeof house>[0]) => {
   return h;
 };
 
-test('Spotify non è un dispositivo della casa: ha la sua voce, con le strade per ogni Echo', async () => {
+test('Spotify non è un dispositivo della casa: ha la sua voce, con gli Echo dove suonare', async () => {
   const { bridge } = await start();
   assert.ok(!bridge.snapshot().devices.some(({ kind }) => kind === 'music' || kind === 'tv'));
   const { available, targets } = bridge.music();
   assert.equal(available, true);
   assert.deepEqual(
-    targets.map(({ name, via, group }) => [name, via, group]),
+    targets.map(({ name, group }) => [name, group]),
     [
-      ['Ovunque', 'spotify', true],
-      ['Facciamo festa', 'alexa', true],
-      ['Echo Dot Sala', 'alexa', false],
-      ['Echo Dot Bagno', 'spotify', false],
-      ['Telefono', 'spotify', false],
+      ['Ovunque', true],
+      ['Facciamo festa', true],
+      ['Echo Dot Sala', false],
+      ['Echo Dot Bagno', false],
     ]
   );
 });
 
-test('avvio diretto: prima il dispositivo, poi la musica', async () => {
+test('un solo flusso: Alexa avvia ovunque, poi i comandi vanno a Spotify', async () => {
   const { bridge, calls, names } = await start();
-  const done = await bridge.command('music', 'play', { target: 'Echo Dot Bagno', uri: PLAYLIST });
-  assert.equal(done.confirmed, true);
-  assert.deepEqual(names(), ['select_source', 'play_media']);
-  assert.deepEqual(calls[1].data, {
-    entity_id: 'media_player.spotify_x',
-    media_content_type: 'playlist',
-    media_content_id: PLAYLIST,
-  });
-  // Spostarla senza scegliere altro: a musica in corso basta cambiare dispositivo.
-  await bridge.command('music', 'play', { target: 'Ovunque' });
-  assert.deepEqual(names().slice(2), ['select_source']);
-});
-
-test('un Echo che Spotify non vede passa da Alexa, il gruppo per voce di un Echo', async () => {
-  const { bridge, calls } = await start();
-  const one = await bridge.command('music', 'play', { target: 'Echo Dot Sala', title: 'Queen' });
-  const all = await bridge.command('music', 'play', { target: 'Facciamo festa', title: 'Queen' });
-  assert.deepEqual([one.confirmed, all.confirmed], [true, true]);
+  for (const target of ['Echo Dot Bagno', 'Echo Dot Sala', 'Facciamo festa']) {
+    const { confirmed } = await bridge.command('music', 'play', { target, title: 'Queen' });
+    assert.equal(confirmed, true, target);
+  }
+  // Un gruppo non riceve frasi: parla uno degli Echo.
   assert.deepEqual(
     calls.map(({ data }) => [data.device_id, data.text_command]),
     [
+      ['Echo Dot Bagno', 'riproduci Queen da Spotify'],
       ['Echo Dot Sala', 'riproduci Queen da Spotify'],
       ['Echo Dot Sala', 'riproduci Queen da Spotify su Facciamo festa'],
     ]
   );
+  await bridge.command('music', 'media', { command: 'next' });
+  await bridge.command('music', 'set_volume', { value: 20 });
+  assert.deepEqual(names().slice(3), ['media_next_track', 'volume_set']);
+});
+
+test('la musica che torna sull’altoparlante di prima non passa per riuscita', async () => {
+  const { bridge, calls, real } = await start({ bounces: 1 });
+  const done = await bridge.command('music', 'play', { target: 'Facciamo festa', title: 'Queen' });
+  await sleep(10);
+  assert.deepEqual([done.confirmed, real.source, calls.length], [true, 'Facciamo festa', 2]);
+
+  const never = await start({ bounces: 9, options: { musicVerifyMs: 60 } });
+  const lost = await never.bridge.command('music', 'play', {
+    target: 'Facciamo festa',
+    title: 'Queen',
+  });
+  assert.equal(lost.confirmed, false);
+  assert.equal('reason' in lost && lost.reason, 'La musica sta suonando su Ovunque');
+});
+
+test('il volume vero è quello dell’Echo che suona, anche se Spotify ne riporta un altro', async () => {
+  const { bridge, calls, echoVolumes } = await start({ fault: () => 'lose' });
+  echoVolumes['media_player.ovunque'] = 0.4;
+  assert.equal((await bridge.command('music', 'set_volume', { value: 40 })).confirmed, true);
+  assert.equal(calls.length, 1);
+  const { values } = bridge.music();
+  assert.equal(values?.volume, 40);
 });
 
 test('dieci cambi insieme: uno alla volta, tutti eseguiti', async () => {
@@ -177,10 +214,10 @@ test('un comando perso senza errore si ripete una volta, un cambio canzone mai',
 
 test('ogni fallimento dice che cosa non va, e la coda prosegue', async () => {
   const h = await start({
-    fault: ({ service }) => (/\.play_media$/.test(service) ? 'fail' : undefined),
+    fault: ({ service }) => (/text_command$/.test(service) ? 'fail' : undefined),
   });
   const [play, next] = await Promise.all([
-    h.bridge.command('music', 'play', { target: 'Echo Dot Bagno', uri: PLAYLIST }),
+    h.bridge.command('music', 'play', { target: 'Echo Dot Bagno', title: 'Queen' }),
     h.bridge.command('music', 'media', { command: 'next' }),
   ]);
   assert.equal(play.confirmed, false);
@@ -200,7 +237,19 @@ test('pausa e ripresa: se è già così non si invia nulla', async () => {
   assert.deepEqual(names(), []);
   // Ripresa a voce: il bridge non lo sa finché non rilegge.
   real.state = 'playing';
+  await sleep(READ_EVERY_MS + 5);
   assert.equal((await bridge.command('music', 'media', { command: 'pause' })).confirmed, true);
+  assert.deepEqual(names(), ['media_pause']);
+});
+
+test('una lettura vecchia non basta per dire «è già in pausa»', async t => {
+  const { bridge, names } = await start({ options: { musicReadMs: 60_000 } });
+  await bridge.command('music', 'media', { command: 'pause' });
+  assert.deepEqual(names(), []);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 5000);
+  void bridge.command('music', 'media', { command: 'pause' });
+  await sleep(10);
   assert.deepEqual(names(), ['media_pause']);
 });
 
@@ -209,8 +258,7 @@ test('richieste non ammesse: non arrivano a Home Assistant', async () => {
   const refused = (params: object, message: RegExp) =>
     assert.rejects(bridge.command('music', 'play', params), message);
   await refused({ target: 'Cantina', title: 'Queen' }, /sconosciuto/);
-  await refused({ target: 'Echo Dot Sala' }, /che cosa ascoltare/);
-  await refused({ target: 'Ovunque', uri: 'https://example.org' }, /non ammesso/);
+  await refused({ target: 'Echo Dot Sala' }, /non ammesso/);
   online.echo = false;
   await bridge.refresh();
   await refused({ target: 'Echo Dot Sala', title: 'Queen' }, /non è collegato/);

@@ -54,6 +54,8 @@ export interface Timing {
   verifyMs: number;
   /** Spotify aggiorna in 1-2 s; se tarda, Home Assistant rilegge al più ogni 10. */
   musicVerifyMs: number;
+  /** Distanza minima fra due letture perché la seconda confermi la prima (dove c'è `readAt`). */
+  settleMs: number;
   /** Attese prima dei nuovi tentativi: la loro lunghezza ne fissa il numero. */
   retryMs: number[];
   /** Oltre, non si comincia un altro tentativo: chi ha cambiato la luce altrove ha ragione. */
@@ -66,7 +68,8 @@ export const TIMING: Timing = {
   carefulPollMs: 2000,
   slowPollMs: 5000,
   verifyMs: 8000,
-  musicVerifyMs: 20_000,
+  musicVerifyMs: 25_000,
+  settleMs: 5000,
   retryMs: [3000, 8000, 15_000],
   giveUpMs: 120_000,
 };
@@ -146,22 +149,39 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
     return true;
   }
 
-  async function verify(entry: Entry, fresh: () => boolean): Promise<Confirmed> {
+  function verify(entry: Entry, fresh: () => boolean): Promise<Confirmed> {
+    const { reached, careful } = entry.job;
+    return reached ? reads(entry, fresh, reached, careful ? 2 : 1) : Promise.resolve(null);
+  }
+
+  /** Rilegge finché `reached` vale per `needed` letture di seguito, o finché scade l'attesa. */
+  async function reads(
+    entry: Entry,
+    fresh: () => boolean,
+    reached: (device: BridgeDevice) => boolean,
+    needed: number
+  ): Promise<Confirmed> {
     const { job } = entry;
-    if (!job.reached) return null;
     const started = Date.now();
-    const needed = job.careful ? 2 : 1;
     let good = 0;
+    let countedAt = -Infinity;
     for (;;) {
       try {
         const device = await read(job.device);
         // Stato presunto da Home Assistant: non prova nulla.
         if (!device || device.assumed) return null;
-        good = device.state.online && job.reached(device) ? good + 1 : 0;
+        const { readAt } = device;
+        if (!device.state.online || !reached(device)) good = 0;
+        // La stessa lettura rivista, o una troppo vicina, non aggiunge nulla.
+        else if (!readAt || good === 0 || readAt - countedAt >= time.settleMs) {
+          good++;
+          countedAt = readAt ?? -Infinity;
+        }
         trace(job.device, 'read', {
           good,
           light: device.light,
           playback: device.playback,
+          readAt,
           ...device.state,
         });
       } catch (error) {
@@ -176,7 +196,7 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
         return false;
       await pause(
         entry,
-        job.slowMs ? time.slowPollMs : job.careful ? time.carefulPollMs : time.pollMs
+        job.slowMs ? time.slowPollMs : needed > 1 ? time.carefulPollMs : time.pollMs
       );
       if (!fresh()) return false;
     }

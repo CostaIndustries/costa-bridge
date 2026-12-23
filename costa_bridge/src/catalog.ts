@@ -41,19 +41,8 @@ const point =
     keys.every(key => Number.isFinite(params[key]) && Math.abs(Number(params[key])) < 10_000)
       ? Object.fromEntries(keys.map(key => [key, Number(params[key])]))
       : null;
-/** Che cosa suonare e dove. Il titolo serve quando la richiesta passa da Alexa. */
-const play: Check = params => {
-  const { uri, title } = params;
-  const valid =
-    uri === undefined ||
-    (typeof uri === 'string' &&
-      /^spotify:(playlist|album|artist|track):[A-Za-z0-9]{22}$/.test(uri));
-  return both(
-    text('target', 60)(params),
-    valid ? (uri ? { uri: uri as string } : {}) : null,
-    title === undefined ? {} : text('title', 120)(params)
-  );
-};
+/** Che cosa suonare e dove: a voce, quindi per nome. */
+const play: Check = params => both(text('target', 60)(params), text('title', 120)(params));
 const media = oneOf('command', ['play', 'pause', 'stop', 'next', 'previous']);
 
 // Sottoinsieme dei suoni e delle domande che l'integrazione Alexa accetta.

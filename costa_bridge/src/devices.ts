@@ -41,6 +41,11 @@ export interface BridgeDevice {
     minKelvin: number;
     maxKelvin: number;
   };
+  /**
+   * Quando Home Assistant ha letto davvero lo stato. Spotify lo rilegge al più ogni 10 s e intanto
+   * ripete quello di prima: senza l'orario, due letture uguali sembrerebbero una conferma.
+   */
+  readAt?: number;
   /** Spotify: brano e secondi trascorsi, per verificare i comandi. */
   playback?: { track: string | null; position: number | null };
   /** Robot: tre punti noti sia sull'immagine della mappa sia nella casa. */
@@ -309,6 +314,8 @@ export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDev
                 maxKelvin: main.attributes.max_color_temp_kelvin ?? Infinity,
               }
             : undefined,
+        readAt:
+          kind === 'music' ? Date.parse(main.attributes.media_position_updated_at) : undefined,
         playback:
           kind === 'music'
             ? {
