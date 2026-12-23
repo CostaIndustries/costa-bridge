@@ -1,0 +1,104 @@
+{
+  "config": {
+    "step": {
+      "pick_implementation": {
+        "title": "Scegli l'accesso a Netatmo"
+      },
+      "reauth_confirm": {
+        "title": "Accesso a Netatmo scaduto",
+        "description": "Autorizza di nuovo la lettura e il comando del termostato."
+      }
+    },
+    "abort": {
+      "already_configured": "Termostato già collegato",
+      "missing_credentials": "Mancano le chiavi dell'applicazione Netatmo",
+      "authorize_url_timeout": "Netatmo non ha risposto in tempo",
+      "no_url_available": "Indirizzo di Home Assistant non disponibile",
+      "oauth_error": "Netatmo ha dato una risposta non valida",
+      "oauth_failed": "Accesso a Netatmo non riuscito",
+      "oauth_timeout": "Accesso a Netatmo scaduto",
+      "oauth_unauthorized": "Netatmo ha rifiutato le chiavi",
+      "user_rejected_authorize": "Accesso non autorizzato",
+      "reauth_successful": "Accesso rinnovato"
+    }
+  },
+  "services": {
+    "set_temperature_for": {
+      "name": "Temperatura a tempo",
+      "description": "Imposta una temperatura per alcuni minuti",
+      "fields": {
+        "temperature": {
+          "name": "Temperatura",
+          "description": "Da 7 a 30 °C"
+        },
+        "minutes": {
+          "name": "Minuti",
+          "description": "Per quanto tempo"
+        }
+      }
+    },
+    "set_mode_for": {
+      "name": "Modalità a tempo",
+      "description": "Imposta una modalità per alcuni minuti",
+      "fields": {
+        "mode": {
+          "name": "Modalità",
+          "description": "Assente, Boost o Antigelo"
+        },
+        "minutes": {
+          "name": "Minuti",
+          "description": "Per quanto tempo"
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "boiler": {
+        "name": "Caldaia"
+      },
+      "open_window": {
+        "name": "Finestra aperta"
+      }
+    },
+    "select": {
+      "schedule": {
+        "name": "Programma"
+      }
+    },
+    "sensor": {
+      "temperature": {
+        "name": "Temperatura"
+      },
+      "humidity": {
+        "name": "Umidità"
+      },
+      "setpoint_mode": {
+        "name": "Regolazione",
+        "state": {
+          "away": "Assente",
+          "boost": "Boost",
+          "frost_guard": "Antigelo",
+          "manual": "A mano",
+          "off": "Spento",
+          "schedule": "Programma"
+        }
+      },
+      "setpoint_end_time": {
+        "name": "Regolazione fino a"
+      },
+      "wifi": {
+        "name": "Segnale Wi-Fi"
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "away": "Assente",
+        "boost": "Boost",
+        "frost_guard": "Antigelo"
+      }
+    }
+  }
+}

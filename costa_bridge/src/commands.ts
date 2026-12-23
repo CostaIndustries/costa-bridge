@@ -57,7 +57,7 @@ function confirmation(action: string, params: unknown): ((v: Values) => boolean)
   }
 }
 
-/** Netatmo aggiorna Home Assistant ogni pochi minuti (letto nel codice e misurato). */
+/** Netatmo conferma di solito in 1 s; se tarda, `costa_smarther` continua a rileggere. */
 const THERMOSTAT_MS = 10 * 60_000;
 
 // Ripeterli porta allo stesso stato. Gli altri (annuncio, brano successivo, pulizia) no.
@@ -98,8 +98,9 @@ export function commandJob(device: BridgeDevice, action: string, params: unknown
   const clean = parseCommand(device.kind, action, params);
   if (!clean) throw new Error('comando non ammesso');
   if (action === 'set_auto') return null;
-  if (device.kind === 'light') return lampJob(device, lampTarget(action, clean));
+  // Prima delle lampade: altrimenti ogni loro impostazione diventa un «accendi».
   if (action === 'set_feature') return featureJob(device, String(clean.feature), clean.value);
+  if (device.kind === 'light') return lampJob(device, lampTarget(action, clean));
   const reached = confirmation(action, clean);
   // Ripetere il boost lo spegne: Netatmo lo tratta come un interruttore.
   const boost = action === 'set_preset' && clean.preset === 'boost' && !clean.minutes;
@@ -110,18 +111,7 @@ export function commandJob(device: BridgeDevice, action: string, params: unknown
     device: device.id,
     // Temperatura e regolazione del termostato si sostituiscono a vicenda: vale l'ultima.
     lane: thermostat ? `${device.id}:clima` : repeatable ? `${device.id}:${lane}` : null,
-    steps: [
-      serviceCall(device, action, clean),
-      // La modalità è della casa: da sola non annulla una temperatura impostata a mano (provato).
-      ...(action === 'set_preset' && clean.preset === 'schedule'
-        ? [
-            {
-              service: 'netatmo.clear_temperature_setting',
-              data: { entity_id: device.entities.main },
-            },
-          ]
-        : []),
-    ],
+    steps: [serviceCall(device, action, clean)],
     reached: reached && (({ state }) => reached(state.values)),
     repeatable,
     careful: false,
@@ -202,10 +192,7 @@ function serviceCall(
     data: { entity_id: entity, ...data },
   });
   const forMinutes = (temperature: number) =>
-    call('netatmo.set_temperature_with_time_period', {
-      target_temperature: temperature,
-      time_period: { minutes: clean.minutes },
-    });
+    call('costa_smarther.set_temperature_for', { temperature, minutes: clean.minutes });
   const need = (entity: string | undefined): string => {
     if (!entity) throw new Error('funzione non disponibile sul dispositivo');
     return entity;
@@ -240,10 +227,7 @@ function serviceCall(
       if (!clean.minutes) return call('climate.set_preset_mode', { preset_mode: clean.preset });
       if (clean.preset === 'boost') return forMinutes(max);
       if (clean.preset === 'schedule') throw new Error('il programma non ha una durata');
-      return call('netatmo.set_preset_mode_with_end_datetime', {
-        preset_mode: clean.preset,
-        end_datetime: new Date(Date.now() + Number(clean.minutes) * 60_000).toISOString(),
-      });
+      return call('costa_smarther.set_mode_for', { mode: clean.preset, minutes: clean.minutes });
     }
     case 'set_volume':
       return call('media_player.volume_set', { volume_level: Number(clean.value) / 100 });

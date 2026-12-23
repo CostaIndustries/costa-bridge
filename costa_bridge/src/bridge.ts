@@ -194,7 +194,6 @@ export function createBridge(
       return { image: await ha.image(entity) };
     },
 
-    /** Liste di Alexa, lette al momento: nel ciclo dei 2 secondi sarebbero troppe richieste. */
     /** Previsioni dei prossimi giorni, lette al momento. */
     async forecast() {
       if (!weatherId) return { days: [] };
@@ -214,6 +213,7 @@ export function createBridge(
       };
     },
 
+    /** Liste di Alexa, lette al momento: nel ciclo dei 2 secondi sarebbero troppe richieste. */
     async lists() {
       const ids = [...devices.values()].flatMap(device => device.entities.lists ?? []);
       if (!ids.length) return { lists: [] };
