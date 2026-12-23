@@ -4,7 +4,7 @@ import { slotNow, SLOTS, weatherGroup } from './ambient.ts';
 import { commandJob } from './commands.ts';
 import { buildDevices, type BridgeDevice, type HaEntity, type HaState } from './devices.ts';
 import { measures, states as stateValues, inItalian } from './features.ts';
-import { musicFailure, musicTargets } from './music.ts';
+import { musicFailure, musicTargets, musicVolume } from './music.ts';
 import { createSender, type Confirmed, type Job, type ServiceCall, type Timing } from './sender.ts';
 import { smartLightJobs } from './smart-light.ts';
 import type { Feature } from './contract.ts';
@@ -244,8 +244,8 @@ export function createBridge(
       return {
         available: device.state.online,
         id: device.id,
-        values: device.state.values,
-        targets: musicTargets(device, all('speaker')),
+        values: { ...device.state.values, volume: musicVolume(device, all('speaker')) },
+        targets: musicTargets(all('speaker')),
         command: lastCommand(device.id),
       };
     },
