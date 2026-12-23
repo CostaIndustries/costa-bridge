@@ -1,5 +1,5 @@
 // Tonalità intelligente: decide quali lampade accese regolare e come.
-import { slotAt, weatherGroup } from './ambient.ts';
+import { weatherGroup } from './ambient.ts';
 import type { AmbientPreset } from './contract.ts';
 import type { BridgeDevice } from './devices.ts';
 import { lampJob, toneColor } from './lamp.ts';
@@ -8,7 +8,7 @@ import type { Job } from './sender.ts';
 interface Input {
   enabled: boolean;
   weather: string | null;
-  hour: number;
+  slot: string;
   presets: AmbientPreset[];
   lamps: BridgeDevice[];
   manual: ReadonlySet<string>;
@@ -19,11 +19,10 @@ interface Input {
  * la lampada viene accesa, così non si combatte con regolazioni fatte nel frattempo.
  */
 export function smartLightJobs(
-  { enabled, weather, hour, presets, lamps, manual }: Input,
+  { enabled, weather, slot, presets, lamps, manual }: Input,
   applied: Map<string, string>
 ): Job[] {
   const group = weatherGroup(weather);
-  const slot = slotAt(hour);
   const preset = presets.find(item => item.slot === slot && item.weather === group);
 
   return lamps.flatMap(lamp => {

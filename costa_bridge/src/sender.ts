@@ -22,6 +22,11 @@ export interface Job {
   repeatable: boolean;
   /** Lampada: pause lunghe e stato che deve restare giusto per due letture. */
   careful: boolean;
+  /**
+   * Il dispositivo riporta il nuovo stato solo dopo minuti: si aspetta al massimo così, senza
+   * ripetere l'invio, che nel frattempo è già arrivato.
+   */
+  slowMs?: number;
   /** Il comando non serve più (es. luce spenta da altri): si smette senza insistere. */
   obsolete?(device: BridgeDevice): boolean;
   /** Unisce questo comando a quello precedente della stessa corsia, non ancora concluso. */
@@ -36,6 +41,7 @@ export interface Timing {
   /** Tra una lettura e l'altra durante la verifica. */
   pollMs: number;
   carefulPollMs: number;
+  slowPollMs: number;
   /** Quanto si aspetta che lo stato rifletta il comando. */
   verifyMs: number;
   /** Attese prima dei nuovi tentativi: la loro lunghezza ne fissa il numero. */
@@ -48,6 +54,7 @@ export const TIMING: Timing = {
   gapMs: 3000,
   pollMs: 500,
   carefulPollMs: 2000,
+  slowPollMs: 5000,
   verifyMs: 8000,
   retryMs: [3000, 8000, 15_000],
   giveUpMs: 120_000,
@@ -145,8 +152,12 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
         good = 0;
       }
       if (good >= needed) return true;
-      if (!fresh() || (good === 0 && Date.now() - started >= time.verifyMs)) return false;
-      await pause(entry, job.careful ? time.carefulPollMs : time.pollMs);
+      if (!fresh() || (good === 0 && Date.now() - started >= (job.slowMs ?? time.verifyMs)))
+        return false;
+      await pause(
+        entry,
+        job.slowMs ? time.slowPollMs : job.careful ? time.carefulPollMs : time.pollMs
+      );
       if (!fresh()) return false;
     }
   }
@@ -172,6 +183,7 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
       if (
         confirmed !== false ||
         !entry.job.repeatable ||
+        !!entry.job.slowMs ||
         wait === undefined ||
         Date.now() - started + wait > time.giveUpMs
       ) {

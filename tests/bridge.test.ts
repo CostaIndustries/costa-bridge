@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
-import { slotAt, weatherGroup, DEFAULT_PRESETS } from '../costa_bridge/src/ambient.ts';
+import { slotAt, slotNow, weatherGroup, DEFAULT_PRESETS } from '../costa_bridge/src/ambient.ts';
 import { createApi } from '../costa_bridge/src/api.ts';
 import { commandJob } from '../costa_bridge/src/commands.ts';
 import { createBridge } from '../costa_bridge/src/bridge.ts';
 import type { ServiceCall } from '../costa_bridge/src/sender.ts';
 import { buildDevices } from '../costa_bridge/src/devices.ts';
+import { measures } from '../costa_bridge/src/features.ts';
 import { openStore } from '../costa_bridge/src/store.ts';
 
 const KEY = 'k'.repeat(32);
@@ -28,6 +29,7 @@ const ha = {
   ],
   call: async (call: ServiceCall) => void calls.push(call),
   image: async () => 'data:image/png;base64,AA==',
+  query: async (_call: ServiceCall): Promise<Record<string, unknown>> => ({}),
 };
 const store = openStore(':memory:');
 const bridge = createBridge(ha, store, {
@@ -105,7 +107,270 @@ test('un Echo in italiano: annunci, non disturbare e solo i comandi che ha', () 
   assert.equal(echo.kind, 'speaker');
   assert.equal(echo.entities.notify, 'notify.e_annuncio');
   assert.equal(echo.entities.dnd, 'switch.e_non_disturbare');
-  assert.equal(echo.state.values.media, undefined);
+  assert.equal(echo.state.values.media, 'stop');
+  assert.equal(echo.entities.speak, 'notify.e_parla');
+});
+
+/** Dispositivi da stati scritti in breve: `{ 'sensor.x': ['12', attributi] }`. */
+const build = (
+  states: Record<string, [string, Record<string, unknown>?]>,
+  extra: (id: string) => object = () => ({})
+) =>
+  buildDevices(
+    Object.keys(states).map(id => ({ ...entity(id, 'Cosa'), ...extra(id) })),
+    Object.entries(states).map(([entity_id, [state, attributes = {}]]) => ({
+      entity_id,
+      state,
+      attributes: attributes as Record<string, any>,
+    }))
+  );
+
+test('un sensore sì/no dice che cosa misura, non solo «off»', () => {
+  const [device] = build({
+    'binary_sensor.a_boiler': ['off'],
+    'binary_sensor.b': ['unavailable', { friendly_name: 'Cosa Movimento' }],
+  });
+  assert.deepEqual(
+    device.features.map(({ label, value }) => [label, value]),
+    [
+      ['Caldaia accesa', false],
+      ['Movimento', null],
+    ]
+  );
+});
+
+test('ogni entità diventa una funzione, oppure è dichiarata non gestita', () => {
+  const [device] = build({
+    'switch.r_child_lock': ['off'],
+    'select.r_room_3_suction_level': ['quiet', { options: ['quiet', 'turbo'] }],
+    'number.r_volume': ['40', { min: 0, max: 100, step: 1 }],
+    'button.r_reset_filter': ['unknown'],
+    'sensor.r_error': ['no_error'],
+    'switch.r_carpet_boost': ['unavailable'],
+    'siren.r': ['off'],
+    'vacuum.r': [
+      'docked',
+      { filter_left: 24, selected_map: 'M', rooms: { M: [{ id: 3, name: 'Salotto' }] } },
+    ],
+  });
+  const labels = Object.fromEntries(device.features.map(f => [f.label, f]));
+  assert.equal(labels['Blocco bambini'].type, 'switch');
+  assert.deepEqual(labels['Salotto: aspirazione'].options, [
+    ['quiet', 'Silenziosa'],
+    ['turbo', 'Turbo'],
+  ]);
+  assert.equal(labels['Volume della voce'].max, 100);
+  assert.equal(labels['Filtro sostituito'].confirm, true);
+  assert.equal(labels['Errore'].text, 'Nessuno');
+  assert.equal(labels['Filtro'].value, 24);
+  assert.equal(labels['Più potenza sui tappeti'], undefined);
+  assert.deepEqual(device.unhandled, ['siren.r']);
+});
+
+test('una data è una data, qualunque sia la categoria', () => {
+  const [device] = build({
+    'sensor.l_uptime': ['2026-12-23T13:04:18+00:00', { device_class: 'uptime' }],
+    'sensor.l_reboot_count': ['76'],
+  });
+  assert.deepEqual(
+    device.features.map(feature => feature.time),
+    [true, undefined]
+  );
+});
+
+test('una funzione si comanda solo se esiste e con un valore ammesso', () => {
+  const [device] = build({
+    'select.a': ['x', { options: ['x', 'y'] }],
+    'number.b': ['1', { min: 0, max: 5, step: 1 }],
+    'button.c': ['unknown'],
+    'sensor.d': ['3'],
+  });
+  const send = (feature: string, value: unknown) =>
+    commandJob(device, 'set_feature', { feature, value })!;
+  assert.deepEqual(send('select.a', 'y').steps, [
+    { service: 'select.select_option', data: { entity_id: 'select.a', option: 'y' } },
+  ]);
+  assert.equal(send('button.c', true).repeatable, false);
+  assert.throws(() => send('select.a', 'z'), /non ammesso/);
+  assert.throws(() => send('number.b', 9), /non ammesso/);
+  assert.throws(() => send('sensor.d', 3), /non ammesso/);
+  assert.throws(() => send('lock.casa', true), /non disponibile/);
+});
+
+test('termostato: caldaia e programma stanno con lui, i limiti sono i suoi', () => {
+  const attributes = {
+    min_temp: 7,
+    max_temp: 30,
+    target_temp_step: 0.5,
+    preset_modes: ['away', 'boost', 'schedule'],
+    preset_mode: 'schedule',
+    hvac_action: 'heating',
+    temperature: 20,
+  };
+  const devices = build(
+    {
+      'climate.c': ['auto', attributes],
+      'binary_sensor.t_boiler': ['on'],
+      'select.casa_schedule': ['Comfort', { options: ['Comfort', 'Ottimale'] }],
+    },
+    id => ({ device: id, entry: 'netatmo' })
+  );
+  assert.equal(devices.length, 1);
+  const [thermostat] = devices;
+  assert.equal(thermostat.id, 'climate.c');
+  assert.equal(thermostat.state.values.heating, true);
+  assert.deepEqual(
+    thermostat.features.map(f => f.label),
+    ['Caldaia accesa', 'Programma']
+  );
+  const send = (action: string, params: object) => commandJob(thermostat, action, params)!;
+  assert.throws(() => send('set_setpoint', { value: 31 }), /limiti/);
+  assert.throws(() => send('set_preset', { preset: 'off' }), /sconosciuto/);
+  assert.throws(() => send('set_mode', { mode: 'heat' }), /non ammesso/);
+  // Tornare al programma annulla anche la temperatura impostata a mano.
+  assert.deepEqual(
+    send('set_preset', { preset: 'schedule' }).steps.map(step => step.service),
+    ['climate.set_preset_mode', 'netatmo.clear_temperature_setting']
+  );
+  // Un secondo boost lo spegnerebbe.
+  assert.equal(send('set_preset', { preset: 'boost' }).repeatable, false);
+  assert.deepEqual(send('set_preset', { preset: 'boost', minutes: 30 }).steps[0], {
+    service: 'netatmo.set_temperature_with_time_period',
+    data: { entity_id: 'climate.c', target_temperature: 30, time_period: { minutes: 30 } },
+  });
+});
+
+test('TV: niente accensione se non la dichiara, l’ingresso si invia una volta sola', () => {
+  const [tv] = build({
+    'media_player.tv': ['on', { supported_features: 24381, source_list: ['TV'] }],
+    'remote.tv': ['on'],
+  });
+  assert.equal(tv.state.values.can_turn_on, false);
+  assert.throws(() => commandJob(tv, 'turn_on', {}), /non si può accendere/);
+  const source = commandJob(tv, 'set_source', { source: 'TV' })!;
+  assert.deepEqual([source.repeatable, source.reached], [false, null]);
+  assert.deepEqual(commandJob(tv, 'key', { key: 'HOME' })!.steps[0].data, {
+    entity_id: 'remote.tv',
+    command: 'KEY_HOME',
+  });
+  assert.throws(() => commandJob(tv, 'key', { key: 'POWER' }), /non ammesso/);
+});
+
+test('robot: un punto toccato sulla mappa diventa un punto della casa', () => {
+  const calibration_points = [
+    { vacuum: { x: 0, y: 0 }, map: { x: 408, y: 476 } },
+    { vacuum: { x: 1000, y: 0 }, map: { x: 488, y: 476 } },
+    { vacuum: { x: 0, y: 1000 }, map: { x: 408, y: 396 } },
+  ];
+  const [robot] = build({ 'vacuum.r': ['docked'], 'camera.r_map': ['x', { calibration_points }] });
+  const data = (action: string, params: object) => commandJob(robot, action, params)!.steps[0].data;
+  assert.deepEqual(data('clean_spot', { x: 448, y: 436 }).points, [500, 500]);
+  // Gli angoli si possono toccare in qualsiasi ordine.
+  assert.deepEqual(
+    data('clean_zone', { x0: 488, y0: 396, x1: 408, y1: 476 }).zone,
+    [0, 0, 1000, 1000]
+  );
+});
+
+test('account Alexa, meteo e sistema si riuniscono per argomento', async () => {
+  const domains: Record<string, string> = { button: 'alexa_devices', todo: 'alexa_devices' };
+  const devices = build(
+    {
+      'button.buongiorno': ['unknown', { friendly_name: 'Cosa buongiorno' }],
+      'todo.spesa': ['1'],
+      'update.core': ['off', { friendly_name: 'Core Update', installed_version: '1' }],
+      'weather.casa': ['fog', { temperature: 8 }],
+    },
+    id => ({
+      service: true,
+      domain: domains[id.split('.')[0]] ?? (id.startsWith('weather') ? 'met' : 'hassio'),
+    })
+  );
+  assert.deepEqual(
+    devices.map(d => d.kind),
+    ['assistant', 'system', 'weather']
+  );
+  const [alexa, system, weather] = devices;
+  assert.equal(alexa.features[0].label, 'Buongiorno');
+  assert.ok(system.features.every(f => f.group === 'health'));
+  assert.equal(weather.features.find(f => f.unit === '°C')?.value, 8);
+  const list = { list: 'todo.spesa', item: 'Pane' };
+  assert.equal(commandJob(alexa, 'list_add', list)!.steps[0].service, 'todo.add_item');
+  assert.throws(() => commandJob(alexa, 'list_add', { ...list, list: 'todo.altra' }));
+});
+
+test('gli stati si annotano solo quando cambiano, anche dopo un riavvio', async () => {
+  const own = openStore(':memory:');
+  let state = 'docked';
+  const source = {
+    ...ha,
+    entities: async () => [entity('vacuum.r', 'robot')],
+    states: async () => [{ entity_id: 'vacuum.r', state, attributes: {} }],
+  };
+  const first = createBridge(source, own);
+  await first.refresh();
+  await first.refresh();
+  await createBridge(source, own).refresh();
+  state = 'cleaning';
+  await first.refresh();
+  assert.deepEqual(
+    own.events('robot').map(event => event.value),
+    ['cleaning', 'docked']
+  );
+});
+
+test('usura e diagnostica si campionano ogni ora, il resto ogni 5 minuti', () => {
+  const [robot] = build({
+    'vacuum.r': ['docked', { filter_left: 24 }],
+    'sensor.r_cleaned_area': ['12'],
+  });
+  const names = (hourly: boolean) =>
+    measures(robot.state.values, robot.features, hourly).map(([id]) => id);
+  assert.deepEqual(names(false), ['sensor.r_cleaned_area']);
+  assert.deepEqual(names(true), ['vacuum.r#filter_left']);
+});
+
+test('con «segui il tramonto» la sera comincia quando scende il sole', () => {
+  assert.equal(slotNow(17, 'below_horizon', true), 'sera');
+  assert.equal(slotNow(17, 'below_horizon', false), 'pomeriggio');
+  assert.equal(slotNow(20, 'above_horizon', true), 'pomeriggio');
+  assert.equal(slotNow(8, 'below_horizon', true), 'mattina');
+  assert.equal(slotNow(17, null, true), 'pomeriggio');
+});
+
+test('le previsioni arrivano in italiano', async () => {
+  const id = 'weather.casa';
+  const day = { datetime: '2026-12-24T11:00:00Z', condition: 'rainy', temperature: 9 };
+  const outside = createBridge(
+    {
+      ...ha,
+      entities: async () => [{ ...entity(id, 'a'), service: true, domain: 'met' }],
+      states: async () => [{ entity_id: id, state: 'fog', attributes: {} }],
+      query: async () => ({ [id]: { forecast: [day] } }),
+    },
+    openStore(':memory:')
+  );
+  await outside.refresh();
+  assert.deepEqual(await outside.forecast(), {
+    days: [{ ts: day.datetime, text: 'Pioggia', high: 9, low: null, rain: null }],
+  });
+});
+
+test('le liste di Alexa si leggono al momento', async () => {
+  const id = 'todo.spesa';
+  const lists = createBridge(
+    {
+      ...ha,
+      entities: async () => [{ ...entity(id, 'a'), service: true, domain: 'alexa_devices' }],
+      states: async () => [{ entity_id: id, state: '1', attributes: {} }],
+      query: async () => ({ [id]: { items: [{ summary: 'Pane', status: 'needs_action' }] } }),
+    },
+    openStore(':memory:')
+  );
+  await lists.refresh();
+  assert.deepEqual(await lists.lists(), {
+    lists: [{ id, items: [{ id: 'Pane', text: 'Pane', done: false }] }],
+  });
 });
 
 test('robot: mappa e pulizia delle sole stanze che conosce', () => {
@@ -145,7 +410,7 @@ test('la tonalità intelligente agisce una volta sola e solo se accesa', async (
   const start = calls.length;
   await bridge.smartLight(9);
   assert.equal(calls.length, start);
-  store.setSmart(true);
+  store.setFlag('smart', true);
   await Promise.all(bridge.smartLight(9));
   await Promise.all(bridge.smartLight(9));
   assert.equal(calls.length, start + 3); // intensità, colore vicino, colore

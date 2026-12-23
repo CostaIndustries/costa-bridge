@@ -41,6 +41,18 @@ export function openTrace(path: string, enabled: boolean) {
 
   return {
     record,
+    /** Cadute del collegamento Bluetooth da `since`, per indirizzo della lampada. */
+    drops(since: number): Map<string, number> {
+      if (!enabled) return new Map();
+      db ??= open();
+      const rows = db
+        .prepare(
+          `select device, sum(kind = 'disconnected') as drops from trace
+           where source = 'govee' and ts >= ? group by device`
+        )
+        .all(since);
+      return new Map(rows.map(row => [row.device as string, row.drops as number]));
+    },
     /** Scrive i segnali in attesa, tutti insieme per non consumare la microSD. */
     flush() {
       db ??= open();

@@ -44,6 +44,12 @@ export function createApi({ apiKey, version, bridge, store }: ApiOptions) {
         return bridge.snapshot();
       case 'GET /v1/map':
         return bridge.map(param('device'));
+      case 'GET /v1/lists':
+        return bridge.lists();
+      case 'GET /v1/forecast':
+        return bridge.forecast();
+      case 'GET /v1/events':
+        return { events: store.events(param('device')) };
       case 'GET /v1/ambient':
         return bridge.ambient();
       case 'GET /v1/history': {
@@ -58,6 +64,7 @@ export function createApi({ apiKey, version, bridge, store }: ApiOptions) {
       case 'PUT /v1/ambient': {
         const input = await body(req);
         if (typeof input.enabled === 'boolean') bridge.setSmart(input.enabled);
+        else if (typeof input.sunset === 'boolean') store.setFlag('sunset', input.sunset);
         else {
           const preset = parsePreset(input);
           if (!preset) throw new CommandError(400, 'Preset non valido');

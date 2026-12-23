@@ -3,14 +3,21 @@ import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_PRESETS } from './ambient.ts';
 import { HISTORY_RANGES, type AmbientPreset } from './contract.ts';
 
+/** Gli stati (acceso, errore, stanza del robot) si conservano per un anno. */
+const EVENTS_MS = 365 * 24 * 3_600_000;
 /** Oltre questo tempo le misure diventano medie orarie. */
 const DETAIL_MS = 90 * 24 * 3_600_000;
+
+export type Flag = 'smart' | 'sunset';
 
 export function openStore(path: string) {
   const db = new DatabaseSync(path);
   db.exec(`
     create table if not exists reading (device text, metric text, ts integer,
       min real, avg real, max real, primary key (device, metric, ts));
+    create table if not exists event (id integer primary key, device text, metric text,
+      ts integer, value text);
+    create index if not exists event_device on event (device, id);
     create table if not exists preset (slot text, weather text, kelvin integer,
       brightness integer, primary key (slot, weather));
     create table if not exists manual (device text primary key);
@@ -43,7 +50,37 @@ export function openStore(path: string) {
         .all(bucket, bucket, device, metric, now - hours * 3_600_000);
       return rows.map(row => ({ ...row, ts: new Date(row.ts as number).toISOString() }));
     },
+    addEvent(device: string, metric: string, value: string, ts = Date.now()) {
+      db.prepare('insert into event (device, metric, ts, value) values (?, ?, ?, ?)').run(
+        device,
+        metric,
+        ts,
+        value
+      );
+    },
+    /** Gli ultimi cambiamenti di un dispositivo, dal più recente. */
+    events: (device: string, limit = 50) =>
+      db
+        .prepare('select metric, ts, value from event where device = ? order by id desc limit ?')
+        .all(device, limit)
+        .map(({ metric, ts, value }) => ({
+          metric: metric as string,
+          value: value as string,
+          ts: new Date(ts as number).toISOString(),
+        })),
+    /** Ultimo valore annotato di ogni stato: dopo un riavvio non si ripete ciò che non è cambiato. */
+    lastEvents: () =>
+      new Map(
+        db
+          .prepare(
+            `select device, metric, value from event
+             where id in (select max(id) from event group by device, metric)`
+          )
+          .all()
+          .map(row => [`${row.device} ${row.metric}`, row.value as string])
+      ),
     compact(now = Date.now()) {
+      db.prepare('delete from event where ts < ?').run(now - EVENTS_MS);
       const limit = Math.floor((now - DETAIL_MS) / 3_600_000) * 3_600_000;
       db.exec('begin');
       db.prepare(
@@ -66,9 +103,11 @@ export function openStore(path: string) {
         p.brightness
       );
     },
-    smart: () => db.prepare("select value from setting where key = 'smart'").get()?.value === 'on',
-    setSmart(on: boolean) {
-      db.prepare("insert or replace into setting values ('smart', ?)").run(on ? 'on' : 'off');
+    /** Interruttori del bridge: `smart` (Tonalità intelligente), `sunset` (segue il tramonto). */
+    flag: (key: Flag) =>
+      db.prepare('select value from setting where key = ?').get(key)?.value === 'on',
+    setFlag(key: Flag, on: boolean) {
+      db.prepare('insert or replace into setting values (?, ?)').run(key, on ? 'on' : 'off');
     },
     manual: () =>
       new Set(
