@@ -26,6 +26,14 @@ export interface BridgeDevice {
   state: { values: Values; online: boolean };
   /** Stato non letto dal dispositivo ma dedotto dall'ultimo comando. */
   assumed: boolean;
+  /** Colore letto da una lampada, per verificare i comandi. */
+  light?: {
+    mode: string | null;
+    modes: string[];
+    rgb: number[] | null;
+    minKelvin: number;
+    maxKelvin: number;
+  };
   /** Entità da usare nei comandi. */
   entities: { main: string; notify?: string; dnd?: string; map?: string };
 }
@@ -159,7 +167,22 @@ export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDev
         ),
         state: { values, online: !UNAVAILABLE.includes(main.state) },
         assumed: main.attributes.assumed_state === true,
-        entities: { main: main.entity_id, notify: notify?.entity_id, dnd: dnd?.entity_id, map: map?.entity_id },
+        light:
+          kind === 'light'
+            ? {
+                mode: main.attributes.color_mode ?? null,
+                modes: main.attributes.supported_color_modes ?? [],
+                rgb: main.attributes.rgb_color ?? null,
+                minKelvin: main.attributes.min_color_temp_kelvin ?? 0,
+                maxKelvin: main.attributes.max_color_temp_kelvin ?? Infinity,
+              }
+            : undefined,
+        entities: {
+          main: main.entity_id,
+          notify: notify?.entity_id,
+          dnd: dnd?.entity_id,
+          map: map?.entity_id,
+        },
       },
     ];
   });

@@ -3,9 +3,9 @@ import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
 import { slotAt, weatherGroup, DEFAULT_PRESETS } from '../costa_bridge/src/ambient.ts';
 import { createApi } from '../costa_bridge/src/api.ts';
-import { serviceCall } from '../costa_bridge/src/commands.ts';
+import { commandJob } from '../costa_bridge/src/commands.ts';
 import { createBridge } from '../costa_bridge/src/bridge.ts';
-import type { ServiceCall } from '../costa_bridge/src/commands.ts';
+import type { ServiceCall } from '../costa_bridge/src/sender.ts';
 import { buildDevices } from '../costa_bridge/src/devices.ts';
 import { openStore } from '../costa_bridge/src/store.ts';
 
@@ -30,7 +30,13 @@ const ha = {
   image: async () => 'data:image/png;base64,AA==',
 };
 const store = openStore(':memory:');
-const bridge = createBridge(ha, store, 0);
+const bridge = createBridge(ha, store, {
+  gapMs: 0,
+  pollMs: 1,
+  carefulPollMs: 1,
+  verifyMs: 0,
+  retryMs: [],
+});
 const server = createApi({ apiKey: KEY, version: 't', bridge, store });
 let base = '';
 
@@ -48,9 +54,7 @@ const command = (action: string, params: object, device = 'lamp') =>
 
 test('senza la chiave giusta non risponde', async () => {
   assert.equal((await request('/v1/devices', {}, 'x'.repeat(32))).status, 401);
-  assert.throws(() =>
-    createApi({ apiKey: 'corta', version: '', bridge, store })
-  );
+  assert.throws(() => createApi({ apiKey: 'corta', version: '', bridge, store }));
 });
 
 test('dispositivi con tipo, stanza e valori', async () => {
@@ -66,7 +70,7 @@ test('uno scenario arriva a Home Assistant e sospende l’automatismo', async ()
   assert.equal(res.status, 200);
   assert.deepEqual(calls.at(-1), {
     service: 'light.turn_on',
-    data: { entity_id: 'light.a', rgb_color: [77, 163, 255], brightness_pct: 85 },
+    data: { entity_id: 'light.a', rgb_color: [77, 163, 255] },
   });
   assert.equal(store.manual().has('lamp'), true);
   await command('set_auto', {});
@@ -106,7 +110,12 @@ test('un Echo in italiano: annunci, non disturbare e solo i comandi che ha', () 
 
 test('robot: mappa e pulizia delle sole stanze che conosce', () => {
   const ids = ['vacuum.r', 'camera.r_map', 'camera.r_map_1'];
-  const rooms = { 'Map 1': [{ id: 1, name: 'Bagno' }, { id: 3, name: 'Salotto' }] };
+  const rooms = {
+    'Map 1': [
+      { id: 1, name: 'Bagno' },
+      { id: 3, name: 'Salotto' },
+    ],
+  };
   const [robot] = buildDevices(
     ids.map(id => entity(id, 'r')),
     ids.map(entity_id => ({
@@ -117,8 +126,11 @@ test('robot: mappa e pulizia delle sole stanze che conosce', () => {
   );
   assert.equal(robot.entities.map, 'camera.r_map');
   assert.equal(robot.state.values.rooms, '1:Bagno|3:Salotto');
-  assert.deepEqual(serviceCall(robot, 'clean_rooms', { rooms: '1,3' })!.data.segments, [1, 3]);
-  assert.throws(() => serviceCall(robot, 'clean_rooms', { rooms: '9' }));
+  assert.deepEqual(
+    commandJob(robot, 'clean_rooms', { rooms: '1,3' })!.steps[0].data.segments,
+    [1, 3]
+  );
+  assert.throws(() => commandJob(robot, 'clean_rooms', { rooms: '9' }));
 });
 
 test('fuori catalogo non arriva a Home Assistant', async () => {
@@ -134,9 +146,9 @@ test('la tonalità intelligente agisce una volta sola e solo se accesa', async (
   await bridge.smartLight(9);
   assert.equal(calls.length, start);
   store.setSmart(true);
-  await bridge.smartLight(9);
-  await bridge.smartLight(9);
-  assert.equal(calls.length, start + 1);
+  await Promise.all(bridge.smartLight(9));
+  await Promise.all(bridge.smartLight(9));
+  assert.equal(calls.length, start + 3); // intensità, colore vicino, colore
   assert.equal(calls.at(-1)!.data.color_temp_kelvin, 4000);
 });
 
@@ -146,8 +158,8 @@ test('riaccendendo la tonalità intelligente riprende le lampade regolate a mano
   await bridge.smartLight(9);
   assert.equal(calls.length, start);
   bridge.setSmart(true);
-  await bridge.smartLight(9);
-  assert.equal(calls.length, start + 1);
+  await Promise.all(bridge.smartLight(9));
+  assert.equal(calls.length, start + 3);
 });
 
 test('tonalità: bianco in kelvin, ambra a colori sotto i 2700 K', async () => {

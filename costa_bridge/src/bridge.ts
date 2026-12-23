@@ -1,9 +1,12 @@
 // Il servizio: tiene l'ultima lettura di Home Assistant, esegue i comandi, campiona lo storico.
+import { isDeepStrictEqual } from 'node:util';
 import { slotAt, SLOTS, weatherGroup } from './ambient.ts';
-import { confirmation, serviceCall, type ServiceCall } from './commands.ts';
+import { commandJob } from './commands.ts';
 import { buildDevices, type BridgeDevice, type HaEntity, type HaState } from './devices.ts';
-import { smartLightCalls } from './smart-light.ts';
+import { createSender, type Job, type ServiceCall, type Timing } from './sender.ts';
+import { smartLightJobs } from './smart-light.ts';
 import type { Store } from './store.ts';
+import type { Trace } from './trace.ts';
 
 export interface HomeAssistant {
   states(): Promise<HaState[]>;
@@ -29,10 +32,18 @@ export class CommandError extends Error {
   }
 }
 
-const CONFIRM_MS = 6000;
-const POLL_MS = 500;
+// Il sito aspetta al massimo 18 s: oltre questo tempo si risponde e il lavoro prosegue da solo.
+const REPLY_MS = 15_000;
 
-export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIRM_MS) {
+export function createBridge(
+  ha: HomeAssistant,
+  store: Store,
+  {
+    replyMs = REPLY_MS,
+    trace = () => {},
+    ...timing
+  }: Partial<Timing> & { replyMs?: number; trace?: Trace } = {}
+) {
   let devices = new Map<string, BridgeDevice>();
   let weather: string | null = null;
   let readAt: string | null = null;
@@ -42,29 +53,28 @@ export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIR
   async function refresh() {
     const [entities, states] = await Promise.all([ha.entities(), ha.states()]);
     weather = states.find(state => state.entity_id.startsWith('weather.'))?.state ?? null;
+    const before = devices;
     devices = new Map(buildDevices(entities, states).map(device => [device.id, device]));
+    for (const device of devices.values()) {
+      if (device.kind !== 'light') continue;
+      const seen = { light: device.light, ...device.state };
+      const old = before.get(device.id);
+      if (old && isDeepStrictEqual(seen, { light: old.light, ...old.state })) continue;
+      trace(device.id, 'state', { name: device.name, ...seen });
+    }
     readAt = new Date().toISOString();
   }
 
-  /**
-   * Rilegge finché lo stato riflette il comando. `confirmed` è `null` se non si può sapere:
-   * stato solo presunto da Home Assistant, o azione che il dispositivo non riporta.
-   */
-  async function confirm(id: string, action: string, params: unknown) {
-    const reached = confirmation(action, params);
-    const started = Date.now();
-    for (;;) {
+  const sender = createSender({
+    call: call => ha.call(call),
+    known: id => devices.get(id),
+    read: async id => {
       await refresh();
-      const device = devices.get(id);
-      const values = device?.state.values ?? {};
-      const unknown = !reached || !device || device.assumed;
-      const confirmed = unknown ? null : device.state.online && reached(values);
-      if (confirmed !== false || Date.now() - started >= confirmMs) {
-        return { confirmed, ms: Date.now() - started, values };
-      }
-      await new Promise(resolve => setTimeout(resolve, POLL_MS));
-    }
-  }
+      return devices.get(id);
+    },
+    timing,
+    trace,
+  });
 
   return {
     refresh,
@@ -73,18 +83,21 @@ export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIR
       const manual = store.manual();
       return {
         weather,
-        devices: [...devices.values()].map(({ entities: _, assumed: _a, state, ...device }) => {
-          const scene = scenes.get(device.id);
-          return {
-            ...device,
-            manual: manual.has(device.id),
-            state: {
-              ...state,
-              values: scene ? { ...state.values, scene } : state.values,
-              read_at: readAt!,
-            },
-          };
-        }),
+        devices: [...devices.values()].map(
+          ({ entities: _, assumed: _a, light: _l, state, ...device }) => {
+            const scene = scenes.get(device.id);
+            return {
+              ...device,
+              manual: manual.has(device.id),
+              delivery: sender.delivery(device.id),
+              state: {
+                ...state,
+                values: scene ? { ...state.values, scene } : state.values,
+                read_at: readAt!,
+              },
+            };
+          }
+        ),
       };
     },
 
@@ -97,34 +110,41 @@ export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIR
     async command(id: unknown, action: unknown, params: unknown) {
       const device = devices.get(String(id));
       if (!device) throw new CommandError(404, 'Dispositivo sconosciuto');
-      let call: ServiceCall | null;
+      trace(device.id, 'request', { action, params });
+      let job: Job | null;
       try {
-        call = serviceCall(device, String(action), params);
+        job = commandJob(device, String(action), params);
       } catch (error) {
         throw new CommandError(400, (error as Error).message);
       }
-      const started = Date.now();
-      if (call) {
-        try {
-          await ha.call(call);
-        } catch (error) {
-          // Il dispositivo non ha risposto: la sua scheda lo deve dire, non è un guasto della casa.
-          console.error('HOME_BRIDGE_DEGRADED step=command', (error as Error).message);
-          const { values } = device.state;
-          return { confirmed: false, ms: Date.now() - started, values };
-        }
-      }
+      // Da subito, non a comando finito: nel frattempo l'automatismo non deve intervenire.
       if (Object.hasOwn(MANUAL_BY_ACTION, String(action))) {
         store.setManual(device.id, MANUAL_BY_ACTION[String(action)]);
+      }
+      if (Object.hasOwn(MANUAL_BY_ACTION, String(action)) || action === 'turn_off') {
         applied.delete(device.id);
       }
-      if (action === 'apply_scene') {
-        scenes.set(device.id, (params as { scene: string }).scene);
-      } else if (action === 'set_auto' || action === 'set_tone') scenes.delete(device.id);
+      const scene = action === 'apply_scene' ? (params as { scene: string }).scene : null;
+      if (scene) scenes.set(device.id, scene);
+      else if (action === 'set_auto' || action === 'set_tone') scenes.delete(device.id);
       // `set_auto` cambia solo il bridge: non c'è nulla da aspettare.
-      return call
-        ? confirm(device.id, String(action), params)
-        : { confirmed: true, ms: 0, values: device.state.values };
+      if (!job) return { confirmed: true, pending: false, ms: 0, values: device.state.values };
+
+      const started = Date.now();
+      const outcome = sender.send(job).then(confirmed => {
+        if (confirmed === false && scene && scenes.get(device.id) === scene) {
+          scenes.delete(device.id);
+        }
+        return { confirmed, pending: false };
+      });
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<{ confirmed: false; pending: boolean }>(resolve => {
+        timer = setTimeout(() => resolve({ confirmed: false, pending: true }), replyMs);
+      });
+      const result = await Promise.race([outcome, late]);
+      clearTimeout(timer);
+      const { values } = (devices.get(device.id) ?? device).state;
+      return { ...result, ms: Date.now() - started, values };
     },
 
     /** Accenderla vuol dire affidarle tutte le luci, anche quelle regolate a mano prima. */
@@ -145,19 +165,25 @@ export function createBridge(ha: HomeAssistant, store: Store, confirmMs = CONFIR
       };
     },
 
-    async smartLight(hour = new Date().getHours()) {
-      const calls = smartLightCalls(
+    /** Avvia le regolazioni dovute senza attenderle: ogni lampada ha i suoi tempi. */
+    smartLight(hour = new Date().getHours()) {
+      const jobs = smartLightJobs(
         {
           enabled: store.smart(),
           weather,
           hour,
           presets: store.presets(),
-          lamps: [...devices.values()].filter(device => device.kind === 'light'),
+          lamps: [...devices.values()].filter(
+            device => device.kind === 'light' && !sender.busy(device.id)
+          ),
           manual: store.manual(),
         },
         applied
       );
-      for (const call of calls) await ha.call(call);
+      return jobs.map(job => {
+        trace(job.device, 'smart_light', { weather, hour });
+        return sender.send(job);
+      });
     },
 
     sample() {

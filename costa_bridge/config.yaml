@@ -1,14 +1,20 @@
 name: COSTA bridge
 slug: costa_bridge
-version: 0.4.0
+version: 0.5.0
 description: API di casa per costaindustries.org, davanti a Home Assistant
 arch: [aarch64]
 init: false
 boot: auto
 homeassistant_api: true
+# Il database della traccia è in comune con l'integrazione Bluetooth.
+map:
+  - type: share
+    read_only: false
 ports:
   8099/tcp: 8099
 options:
   api_key: ''
+  trace: true
 schema:
   api_key: password
+  trace: bool

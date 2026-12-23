@@ -12,8 +12,8 @@ Ogni richiesta porta `Authorization: Bearer <api_key>`. Errori: `{ "error": "...
 | Richiesta | Risposta |
 |---|---|
 | `GET /v1/health` | `{ version }` |
-| `GET /v1/devices` | `{ weather, devices: [{ id, name, room, kind, info, manual, state: { values, online, read_at } }] }` |
-| `POST /v1/commands` `{ device, action, params }` | `{ ok, confirmed, ms, values }` (`confirmed`: `null` se il dispositivo non riporta l'esito); 400 non ammesso, 404 sconosciuto, 502 non eseguito |
+| `GET /v1/devices` | `{ weather, devices: [{ id, name, room, kind, info, manual, delivery, state: { values, online, read_at } }] }` |
+| `POST /v1/commands` `{ device, action, params }` | `{ ok, confirmed, pending, ms, values }` (`confirmed`: `null` se il dispositivo non riporta l'esito; `pending`: dopo 15 s si risponde ma il lavoro prosegue); 400 non ammesso, 404 sconosciuto, 502 non eseguito |
 | `GET /v1/map?device` | `{ image }` (data URL della mappa del robot); 404 se non c'è |
 | `GET /v1/history?device&metric&range=24h\|7d\|30d\|1y` | `{ points: [{ ts, min, avg, max }] }` |
 | `GET /v1/ambient` | `{ enabled, current: { slot, weather }, slots: [{ id, from, to }], presets }` |
@@ -25,7 +25,40 @@ Azioni ammesse (`src/catalog.ts`): luce `turn_on`, `turn_off`, `set_brightness {
 `do_not_disturb {on}`; TV `turn_on`, `turn_off`, `set_volume`, `set_source {source}`; console
 `turn_on`, `turn_off`; aspirapolvere `start`, `pause`, `return_to_base`, `clean_rooms {rooms: "1,3"}`.
 
+`delivery` è l'esito dell'ultimo comando: `applying`, `confirmed`, `failed`, `unverifiable`.
+
 Un cambiamento incompatibile richiede `/v2`.
+
+## Invio dei comandi
+
+Ogni comando, manuale o automatico, passa da `src/sender.ts` (un test lo impone): un solo invio in
+volo per lampada, 3 s fra un invio e l'altro, verifica con due letture concordi, fino a 3 nuovi
+tentativi entro 2 minuti. Un comando più nuovo si unisce a quello in corso. Annunci e altri comandi non
+ripetibili partono una volta sola. Le lampade (`src/lamp.ts`) ricevono intensità e colore separati:
+insieme, la Govee H600C può tenere il colore vecchio dichiarando il nuovo.
+Se la lampada dichiara il falso, la verifica non può accorgersene.
+
+## Lampade Govee H6008 via Bluetooth
+
+`custom_components/costa_govee_ble` è un'integrazione di Home Assistant, in Python, scritta da
+zero. Tiene aperto il collegamento, rilegge ogni comando dalla lampada (due risposte concordi),
+ritenta e, se la lampada non conferma entro 90 s, dà errore. Privilegia il risultato sulla velocità.
+
+Installazione: copiare la cartella in `/config/custom_components/` e riavviare Home Assistant; le
+lampade accese compaiono fra i dispositivi rilevati. Una lampada accetta un solo collegamento: prima
+va tolta `govee_h6010_ble`, e l'app Govee non deve essere collegata via Bluetooth.
+Il Raspberry deve stare sul Wi-Fi a 5 GHz: chip e antenna sono in comune con il Bluetooth, che usa i
+2,4 GHz. Misurato il 23/12/2026: 2 agganci riusciti su 71 aperture con il Wi-Fi a 2,4 GHz, 9 su 21 a 5.
+La diagnostica dell'integrazione riporta tentativi, durate e comandi falliti.
+
+## Traccia
+
+Bridge e integrazione scrivono ogni segnale in `/share/costa/trace.db` (tabella `trace`: `ts`,
+`source`, `device`, `kind`, `data`): richieste del sito, invii, riletture, tentativi ed esiti
+(`bridge`), messaggi Bluetooth (`govee`), eventi grezzi del
+chip radio con il codice di ogni caduta (`radio`), comandi e stati di tutte le luci (`ha`). Restano 14 giorni e
+al massimo 4 milioni di righe: la pulizia la fa l'integrazione. Si spegne con l'opzione `trace`
+dell'add-on. Resta in casa e non passa dai log.
 
 ## Installazione
 
@@ -45,4 +78,8 @@ Modifica, alza `version` in `costa_bridge/config.yaml`, PR e merge su `main`.
 ```sh
 npm ci
 npm run check
+
+# integrazione Bluetooth (Python 3.14)
+pip install -r tests/govee/requirements.txt
+ruff check custom_components tests/govee && (cd tests/govee && pytest)
 ```

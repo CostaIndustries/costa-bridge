@@ -1,2 +1,4 @@
 node_modules/
 *.db
+__pycache__/
+.ruff_cache/

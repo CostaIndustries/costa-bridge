@@ -1,0 +1,12 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "confirm": { "description": "Aggiungere la lampada {name}?" }
+    },
+    "abort": {
+      "already_configured": "Lampada già aggiunta",
+      "only_discovery": "Le lampade accese e vicine compaiono da sole fra i dispositivi rilevati"
+    }
+  }
+}

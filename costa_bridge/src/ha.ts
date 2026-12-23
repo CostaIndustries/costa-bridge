@@ -1,6 +1,11 @@
 // Home Assistant via API REST, attraverso il supervisore dell'add-on.
 import type { HaEntity, HaState } from './devices.ts';
-import type { ServiceCall } from './commands.ts';
+import type { ServiceCall } from './sender.ts';
+
+const READ_TIMEOUT_MS = 10_000;
+// Una lampada scollegata può rispondere dopo 26 s (Matter) o 90 s (Bluetooth, tentativi compresi):
+// abbandonare prima vorrebbe dire mandare un altro comando mentre il primo è ancora in viaggio.
+const CALL_TIMEOUT_MS = 100_000;
 
 // Entità con il loro dispositivo e area: l'API degli stati non li riporta. I servizi di sistema
 // (entry_type) restano fuori.
@@ -17,12 +22,16 @@ const ENTITIES_TEMPLATE = `
 {{ out.list | tojson }}`;
 
 export function homeAssistant(baseUrl: string, token: string) {
-  const request = async (path: string, body?: unknown): Promise<Response> => {
+  const request = async (
+    path: string,
+    body?: unknown,
+    timeoutMs = READ_TIMEOUT_MS
+  ): Promise<Response> => {
     const response = await fetch(`${baseUrl}/api/${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) throw new Error(`Home Assistant HTTP ${response.status} su ${path}`);
     return response;
@@ -39,7 +48,7 @@ export function homeAssistant(baseUrl: string, token: string) {
       return `data:${response.headers.get('content-type')};base64,${bytes.toString('base64')}`;
     },
     call: async ({ service, data }: ServiceCall) => {
-      await request(`services/${service.replace('.', '/')}`, data);
+      await request(`services/${service.replace('.', '/')}`, data, CALL_TIMEOUT_MS);
     },
   };
 }

@@ -51,3 +51,20 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: docker build --build-arg BUILD_VERSION="$VERSION" costa_bridge
+
+  govee:
+    name: 💡 Integrazione Bluetooth
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Python 3.14, lo stesso di Home Assistant, dall'immagine ufficiale.
+      - name: 🧪 Stile e test
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src python:3.14 sh -c '
+            pip install -q -r tests/govee/requirements.txt &&
+            ruff check custom_components tests/govee &&
+            ruff format --check custom_components tests/govee &&
+            cd tests/govee && pytest -q -p no:cacheprovider'

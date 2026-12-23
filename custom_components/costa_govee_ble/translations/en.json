@@ -1,0 +1,12 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "confirm": { "description": "Add the lamp {name}?" }
+    },
+    "abort": {
+      "already_configured": "Lamp already added",
+      "only_discovery": "Powered lamps in range appear among the discovered devices"
+    }
+  }
+}
