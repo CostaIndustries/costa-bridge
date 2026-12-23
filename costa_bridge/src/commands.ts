@@ -1,13 +1,9 @@
-// Da comando del catalogo a chiamata di servizio di Home Assistant.
-import { toneData } from './tone.ts';
+// Da comando del catalogo a lavoro per il modulo d'invio (`sender.ts`).
 import { parseCommand } from './catalog.ts';
 import type { Values } from './contract.ts';
 import type { BridgeDevice } from './devices.ts';
-
-export interface ServiceCall {
-  service: string;
-  data: Record<string, unknown>;
-}
+import { lampJob, toneColor, type LampTarget } from './lamp.ts';
+import type { Job, ServiceCall } from './sender.ts';
 
 const MEDIA = { play: 'media_play', pause: 'media_pause', next: 'media_next_track' } as const;
 
@@ -17,7 +13,7 @@ const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16
  * Come riconoscere nello stato letto che il comando è arrivato; `null` se il dispositivo non lo
  * riporta (annunci, comandi multimediali, aspirapolvere).
  */
-export function confirmation(action: string, params: unknown): ((v: Values) => boolean) | null {
+function confirmation(action: string, params: unknown): ((v: Values) => boolean) | null {
   const p = (params ?? {}) as Record<string, unknown>;
   const near = (value: unknown, target: unknown, slack: number) =>
     typeof value === 'number' && Math.abs(value - Number(target)) <= slack;
@@ -26,13 +22,6 @@ export function confirmation(action: string, params: unknown): ((v: Values) => b
       return v => v.on === true;
     case 'turn_off':
       return v => v.on === false;
-    case 'set_brightness':
-      return v => v.on === true && near(v.brightness, p.value, 3);
-    case 'set_tone':
-      // Per l'ambra a colori la lampada non riporta i kelvin: basta che sia accesa.
-      return v => v.on === true && (Number(p.value) < 2700 || near(v.kelvin, p.value, 150));
-    case 'apply_scene':
-      return v => v.on === true && near(v.brightness, p.brightness, 3);
     case 'set_setpoint':
       return v => v.setpoint === Number(p.value);
     case 'set_mode':
@@ -55,17 +44,63 @@ export function confirmation(action: string, params: unknown): ((v: Values) => b
   }
 }
 
+// Ripeterli porta allo stesso stato. Gli altri (annuncio, brano successivo, pulizia) no.
+const REPEATABLE = [
+  'turn_on',
+  'turn_off',
+  'set_setpoint',
+  'set_mode',
+  'set_volume',
+  'set_source',
+  'do_not_disturb',
+];
+
+function lampTarget(action: string, clean: Record<string, unknown>): LampTarget {
+  switch (action) {
+    case 'turn_off':
+      return { on: false };
+    case 'set_brightness':
+      return { on: true, brightness: Number(clean.value) };
+    case 'set_tone':
+      return { on: true, color: toneColor(Number(clean.value)) };
+    case 'apply_scene':
+      return {
+        on: true,
+        color: { rgb_color: rgb(String(clean.color)) },
+        brightness: Number(clean.brightness),
+      };
+    default:
+      return { on: true };
+  }
+}
+
 /**
- * Chiamata da fare, `null` se non serve toccare il dispositivo (`set_auto`). Un comando fuori
+ * Lavoro da inviare, `null` se non serve toccare il dispositivo (`set_auto`). Un comando fuori
  * catalogo, o che il dispositivo non sa eseguire, è un errore: non arriva a Home Assistant.
  */
-export function serviceCall(
-  device: BridgeDevice,
-  action: string,
-  params: unknown
-): ServiceCall | null {
+export function commandJob(device: BridgeDevice, action: string, params: unknown): Job | null {
   const clean = parseCommand(device.kind, action, params);
   if (!clean) throw new Error('comando non ammesso');
+  if (action === 'set_auto') return null;
+  if (device.kind === 'light') return lampJob(device, lampTarget(action, clean));
+  const reached = confirmation(action, clean);
+  const repeatable = REPEATABLE.includes(action);
+  const lane = action === 'turn_on' || action === 'turn_off' ? 'power' : action;
+  return {
+    device: device.id,
+    lane: repeatable ? `${device.id}:${lane}` : null,
+    steps: [serviceCall(device, action, clean)],
+    reached: reached && (({ state }) => reached(state.values)),
+    repeatable,
+    careful: false,
+  };
+}
+
+function serviceCall(
+  device: BridgeDevice,
+  action: string,
+  clean: Record<string, unknown>
+): ServiceCall {
   const { main, notify, dnd } = device.entities;
   const call = (service: string, data: Record<string, unknown> = {}, entity = main) => ({
     service,
@@ -80,17 +115,6 @@ export function serviceCall(
     case 'turn_on':
     case 'turn_off':
       return call(`homeassistant.${action}`);
-    case 'set_brightness':
-      return call('light.turn_on', { brightness_pct: clean.value });
-    case 'set_tone':
-      return call('light.turn_on', toneData(Number(clean.value)));
-    case 'apply_scene':
-      return call('light.turn_on', {
-        rgb_color: rgb(String(clean.color)),
-        brightness_pct: clean.brightness,
-      });
-    case 'set_auto':
-      return null;
     case 'set_setpoint':
       return call('climate.set_temperature', { temperature: clean.value });
     case 'set_mode':

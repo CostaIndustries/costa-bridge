@@ -1,9 +1,9 @@
 // Tonalità intelligente: decide quali lampade accese regolare e come.
 import { slotAt, weatherGroup } from './ambient.ts';
 import type { AmbientPreset } from './contract.ts';
-import type { ServiceCall } from './commands.ts';
 import type { BridgeDevice } from './devices.ts';
-import { toneData } from './tone.ts';
+import { lampJob, toneColor } from './lamp.ts';
+import type { Job } from './sender.ts';
 
 interface Input {
   enabled: boolean;
@@ -18,10 +18,10 @@ interface Input {
  * `applied` ricorda il preset già dato a ogni lampada: si interviene solo quando cambia o quando
  * la lampada viene accesa, così non si combatte con regolazioni fatte nel frattempo.
  */
-export function smartLightCalls(
+export function smartLightJobs(
   { enabled, weather, hour, presets, lamps, manual }: Input,
   applied: Map<string, string>
-): ServiceCall[] {
+): Job[] {
   const group = weatherGroup(weather);
   const slot = slotAt(hour);
   const preset = presets.find(item => item.slot === slot && item.weather === group);
@@ -37,12 +37,13 @@ export function smartLightCalls(
     applied.set(lamp.id, key);
     return [
       {
-        service: 'light.turn_on',
-        data: {
-          entity_id: lamp.entities.main,
-          ...toneData(preset.kelvin),
-          brightness_pct: preset.brightness,
-        },
+        ...lampJob(lamp, {
+          on: true,
+          color: toneColor(preset.kelvin),
+          brightness: preset.brightness,
+        }),
+        // Spenta nel frattempo da un interruttore o da Alexa: non va riaccesa.
+        obsolete: ({ state }: BridgeDevice) => state.values.on === false,
       },
     ];
   });
