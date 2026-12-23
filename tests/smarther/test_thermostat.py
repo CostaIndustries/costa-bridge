@@ -202,3 +202,45 @@ async def test_lost_access_is_noticed_and_forgotten(smarther, netatmo):
 async def test_only_heating_schedules_are_offered(smarther):
     assert smarther.state.schedules == {"s1": "Ottimale", "s2": "Comfort"}
     assert smarther.state.schedule == "s1"
+
+
+async def test_a_notification_brings_the_reading_forward(smarther, netatmo, monkeypatch):
+    monkeypatch.setattr(module, "NOTIFIED_GAP_SECONDS", 0.02)
+    task = asyncio.create_task(smarther.run())
+    await asyncio.sleep(0)
+    netatmo.house = "away"
+    for _ in range(20):
+        smarther.notified()
+    await asyncio.sleep(0.05)
+    assert smarther.state.mode == "away"
+    # Una lettura per tutto il gruppo.
+    assert [path for path, _ in netatmo.calls] == ["homesdata", "homestatus"]
+    netatmo.house = "schedule"
+    smarther.notified()
+    await asyncio.sleep(0.05)
+    assert smarther.state.mode == "schedule"
+    task.cancel()
+
+
+async def test_too_many_notifications_do_not_use_up_the_hour(smarther, netatmo, monkeypatch):
+    monkeypatch.setattr(module, "NOTIFIED_GAP_SECONDS", 0)
+    netatmo.last_hour = module.HOURLY_NOTIFIED
+    task = asyncio.create_task(smarther.run())
+    await asyncio.sleep(0)
+    smarther.notified()
+    await asyncio.sleep(0.02)
+    assert netatmo.calls == []
+    task.cancel()
+
+
+async def test_a_forgotten_address_is_registered_again(smarther, netatmo, monkeypatch):
+    monkeypatch.setattr(module, "WEBHOOK_SECONDS", 0.005)
+    netatmo.urls = ["https://altro.example"]
+    netatmo.errors["webhooks"] = [LimitError(None)]
+    task = asyncio.create_task(smarther.keep_webhook("https://casa.example/n"))
+    await asyncio.sleep(0.03)
+    assert netatmo.urls == ["https://altro.example", "https://casa.example/n"]
+    netatmo.urls = []
+    await asyncio.sleep(0.02)
+    assert netatmo.urls == ["https://casa.example/n"]
+    task.cancel()

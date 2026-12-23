@@ -65,13 +65,28 @@ class NetatmoApi:
             self._sent.popleft()
         return len(self._sent)
 
-    async def request(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def webhooks(self) -> list[str]:
+        """Gli indirizzi a cui Netatmo manda le notifiche di questa applicazione."""
+        listed = await self.request("webhooks/v1", method="GET", root="")
+        return [item.get("url") for item in listed] if isinstance(listed, list) else []
+
+    async def add_webhook(self, url: str) -> None:
+        await self.request("webhooks/v1", {"url": url}, root="")
+
+    async def request(
+        self,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        method: str = "POST",
+        root: str = "api/",
+    ) -> Any:
         started = time.monotonic()
         seen: dict[str, Any] = {"status": None, "code": None}
         try:
             headers = {"Authorization": f"Bearer {await self._access()}"}
             self._sent.append(time.monotonic())
-            return await self._send(path, body or {}, headers, seen)
+            return await self._send(method, f"{API}/{root}{path}", body or {}, headers, seen)
         except (ClientError, TimeoutError, ValueError) as error:
             raise NetatmoError(
                 f"Netatmo non risponde ({type(error).__name__})", uncertain=True
@@ -91,10 +106,15 @@ class NetatmoApi:
             raise NetatmoError("Netatmo non rinnova l'accesso") from error
 
     async def _send(
-        self, path: str, body: dict[str, Any], headers: dict[str, str], seen: dict[str, Any]
-    ) -> dict[str, Any]:
-        async with self._session.post(
-            f"{API}/api/{path}", json=body, headers=headers, timeout=TIMEOUT
+        self,
+        method: str,
+        url: str,
+        body: dict[str, Any],
+        headers: dict[str, str],
+        seen: dict[str, Any],
+    ) -> Any:
+        async with self._session.request(
+            method, url, json=None if method == "GET" else body, headers=headers, timeout=TIMEOUT
         ) as response:
             status = seen["status"] = response.status
             retry_after = _seconds(response.headers.get("Retry-After"))

@@ -14,6 +14,7 @@ Ogni richiesta porta `Authorization: Bearer <api_key>`. Errori: `{ "error": "...
 | `GET /v1/health` | `{ version }` |
 | `GET /v1/devices` | `{ weather, devices: [{ id, name, room, kind, info, features, unhandled, manual, command, state: { values, online, read_at } }] }` |
 | `POST /v1/commands` `{ device, action, params }` | `{ ok, confirmed, pending, ms, values }` (`confirmed`: `null` se il dispositivo non riporta l'esito; `pending`: dopo 15 s si risponde ma il lavoro prosegue); 400 non ammesso, 404 sconosciuto, 502 non eseguito |
+| `POST /v1/netatmo` | Notifiche di Netatmo: l'unico indirizzo senza chiave, vale la firma `X-Netatmo-secret` controllata da `costa_smarther`. `{ ok }`; 403 firma assente o falsa, 413 oltre 64 KB, 429 oltre 60 al minuto |
 | `GET /v1/map?device` | `{ image }` (data URL della mappa del robot); 404 se non c'è |
 | `GET /v1/history?device&metric&range=24h\|7d\|30d\|1y` | `{ points: [{ ts, min, avg, max }] }` |
 | `GET /v1/lists` | `{ lists: [{ id, items: [{ id, text, done }] }] }`: liste di Alexa, lette al momento |
@@ -54,7 +55,7 @@ Un cambiamento incompatibile richiede `/v2`.
 
 Ogni comando, manuale o automatico, passa da `src/sender.ts` (un test lo impone): un solo invio in
 volo per lampada, 3 s fra un invio e l'altro, verifica con due letture concordi, fino a 3 nuovi
-tentativi entro 2 minuti. Il termostato riporta i cambiamenti dopo minuti (Netatmo): un solo invio,
+tentativi entro 2 minuti. Il termostato di solito conferma in un secondo, ma Netatmo può tardare: un solo invio,
 risposta `pending` dopo 1,5 s e fino a 10 minuti di attesa della conferma. Un comando più nuovo si unisce a quello in corso. Annunci e altri comandi non
 ripetibili partono una volta sola. Le lampade (`src/lamp.ts`) ricevono intensità e colore separati:
 insieme, la Govee H600C può tenere il colore vecchio dichiarando il nuovo.
@@ -65,6 +66,10 @@ Se la lampada dichiara il falso, la verifica non può accorgersene.
 `custom_components/costa_govee_ble` è un'integrazione di Home Assistant, in Python, scritta da
 zero. Tiene aperto il collegamento, rilegge ogni comando dalla lampada (due risposte concordi),
 ritenta e, se la lampada non conferma entro 90 s, dà errore. Privilegia il risultato sulla velocità.
+
+`custom_components/costa_smarther` è l'integrazione del termostato BTicino Smarther, dal cloud Netatmo
+con un'applicazione propria: rilegge dopo ogni comando e, se nelle opzioni c'è l'indirizzo pubblico del
+bridge (`https://…/v1/netatmo`), anche a ogni notifica.
 
 Installazione: copiare la cartella in `/config/custom_components/` e riavviare Home Assistant; le
 lampade accese compaiono fra i dispositivi rilevati. Una lampada accetta un solo collegamento: prima
@@ -103,5 +108,6 @@ npm run check
 
 # integrazione Bluetooth (Python 3.14)
 pip install -r tests/govee/requirements.txt
-ruff check custom_components tests/govee && (cd tests/govee && pytest)
+ruff check custom_components tests/govee tests/smarther
+(cd tests/govee && pytest) && (cd tests/smarther && pytest)
 ```

@@ -20,3 +20,11 @@ set_mode_for:
       selector:
         select: { options: [away, boost, frost_guard], translation_key: mode }
     minutes: *minuti
+receive_notification:
+  fields:
+    body:
+      required: true
+      selector: { text: { multiline: true } }
+    signature:
+      required: true
+      selector: { text: }

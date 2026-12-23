@@ -213,6 +213,15 @@ export function createBridge(
       };
     },
 
+    /** Notifica di Netatmo, inoltrata com'è: la firma la controlla l'integrazione. */
+    async netatmo(body: string, signature: string): Promise<boolean> {
+      const { accepted } = await ha.query({
+        service: 'costa_smarther.receive_notification',
+        data: { body, signature },
+      });
+      return accepted === true;
+    },
+
     /** Liste di Alexa, lette al momento: nel ciclo dei 2 secondi sarebbero troppe richieste. */
     async lists() {
       const ids = [...devices.values()].flatMap(device => device.entities.lists ?? []);

@@ -26,6 +26,7 @@ class FakeNetatmo:
         self.lost = False
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.last_hour = 0
+        self.urls: list[str] = []
 
     @property
     def commands(self) -> list[str]:
@@ -41,6 +42,15 @@ class FakeNetatmo:
         if error:
             raise error
         return answer
+
+    async def webhooks(self) -> list[str]:
+        self.calls.append(("webhooks", {}))
+        if self.errors.get("webhooks"):
+            raise self.errors["webhooks"].pop(0)
+        return list(self.urls)
+
+    async def add_webhook(self, url: str) -> None:
+        self.urls.append(url)
 
     def _snapshot(self) -> tuple[Any, ...]:
         return self.house, self.house_end, dict(self.room), self.schedule
