@@ -29,7 +29,6 @@ export interface Job {
 }
 
 export type Confirmed = boolean | null;
-export type Delivery = 'applying' | 'confirmed' | 'failed' | 'unverifiable';
 
 export interface Timing {
   /** Pausa fra due invii alla stessa lampada. Misurato: sotto 0,1 s perde il colore, da 1,9 s no. */
@@ -77,7 +76,6 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
   const time = { ...TIMING, ...timing };
   const active = new Map<string, Entry>();
   const lastSent = new Map<string, number>();
-  const deliveries = new Map<string, Delivery>();
 
   const obsolete = ({ device, obsolete }: Job) => {
     const current = known(device);
@@ -188,7 +186,6 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
     /** Porta il dispositivo allo stato chiesto. Non fallisce mai: l'esito dice com'è andata. */
     send(job: Job): Promise<Confirmed> {
       const started = Date.now();
-      deliveries.set(job.device, 'applying');
       const current = job.lane === null ? undefined : active.get(job.lane);
       trace(job.device, 'command', { lane: job.lane, steps: job.steps, replaces: !!current });
       if (current) {
@@ -201,10 +198,6 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
       if (job.lane !== null) active.set(job.lane, entry);
       entry.outcome = run(entry).then(confirmed => {
         if (job.lane !== null) active.delete(job.lane);
-        deliveries.set(
-          job.device,
-          confirmed === null ? 'unverifiable' : confirmed ? 'confirmed' : 'failed'
-        );
         trace(job.device, 'outcome', { confirmed, ms: Date.now() - started });
         return confirmed;
       });
@@ -213,7 +206,5 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
 
     /** Una lampada con un comando in corso non va toccata dagli automatismi. */
     busy: (lane: string) => active.has(lane),
-
-    delivery: (device: string) => deliveries.get(device),
   };
 }

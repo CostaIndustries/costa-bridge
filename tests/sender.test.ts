@@ -128,14 +128,14 @@ test('i tentativi finiscono, e l’esito lo dice', async () => {
   await h.bridge.refresh();
   assert.equal((await h.send('turn_off')).confirmed, false);
   assert.equal(h.log.length, 4);
-  assert.equal((h.bridge.snapshot().devices[0] as any).delivery, 'failed');
+  assert.equal(h.bridge.snapshot().devices[0].command?.status, 'failed');
 });
 
 test('lampada che non si può rileggere: mai «confermato»', async () => {
   const h = house({ assumed: true });
   await h.bridge.refresh();
   assert.equal((await h.send('set_tone', { value: 4000 })).confirmed, null);
-  assert.equal((h.bridge.snapshot().devices[0] as any).delivery, 'unverifiable');
+  assert.equal(h.bridge.snapshot().devices[0].command?.status, 'unverifiable');
 });
 
 test('tanti comandi di fila: un invio alla volta, si uniscono e vale l’ultimo', async () => {
@@ -169,9 +169,9 @@ test('se la lampada è lenta risponde comunque, e il lavoro prosegue', async () 
   await h.bridge.refresh();
   const reply = await h.send('set_tone', { value: 4000 });
   assert.deepEqual([reply.confirmed, reply.pending], [false, true]);
-  assert.equal((h.bridge.snapshot().devices[0] as any).delivery, 'applying');
+  assert.equal(h.bridge.snapshot().devices[0].command?.status, 'applying');
   await sleep(GAP * 4);
-  assert.equal((h.bridge.snapshot().devices[0] as any).delivery, 'confirmed');
+  assert.equal(h.bridge.snapshot().devices[0].command?.status, 'confirmed');
   assert.equal(h.real.color, 4000);
 });
 
@@ -210,4 +210,34 @@ test('i comandi partono solo dal modulo d’invio', () => {
   // Il bridge passa `ha.call` a createSender: è l'unico uso ammesso.
   const uses = files.flatMap(file => source(file).match(/\bha\.call\b/g) ?? []);
   assert.equal(uses.length, 1);
+});
+
+test('l’ultimo comando resta leggibile per intero, poi scade', async () => {
+  const h = house({ options: { keepCommandMs: 60 } });
+  await h.bridge.refresh();
+  const last = () => h.bridge.snapshot().devices[0].command;
+  assert.equal(last(), undefined);
+  const sent = h.send('set_brightness', { value: 40 });
+  assert.equal(last()?.status, 'applying');
+  await sent;
+  const { ms, values, ...rest } = last()!;
+  assert.deepEqual(rest, {
+    action: 'set_brightness',
+    params: { value: 40 },
+    status: 'confirmed',
+  });
+  assert.equal(values?.brightness, 40);
+  await sleep(20);
+  assert.equal(last()?.ms, ms, 'la durata si ferma quando il comando finisce');
+  await sleep(60);
+  assert.equal(last(), undefined);
+});
+
+test('la tonalità intelligente non passa per un comando dell’utente', async () => {
+  const h = house();
+  await h.bridge.refresh();
+  h.bridge.setSmart(true);
+  await Promise.all(h.bridge.smartLight(12));
+  assert.ok(h.log.length > 0);
+  assert.equal(h.bridge.snapshot().devices[0].command, undefined);
 });
