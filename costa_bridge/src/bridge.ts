@@ -4,6 +4,7 @@ import { slotNow, SLOTS, weatherGroup } from './ambient.ts';
 import { commandJob } from './commands.ts';
 import { buildDevices, type BridgeDevice, type HaEntity, type HaState } from './devices.ts';
 import { measures, states as stateValues, inItalian } from './features.ts';
+import { musicFailure, musicTargets } from './music.ts';
 import { createSender, type Confirmed, type Job, type ServiceCall, type Timing } from './sender.ts';
 import { smartLightJobs } from './smart-light.ts';
 import type { Feature } from './contract.ts';
@@ -14,6 +15,8 @@ export interface HomeAssistant {
   states(): Promise<HaState[]>;
   entities(): Promise<HaEntity[]>;
   call(call: ServiceCall): Promise<void>;
+  /** Rilettura immediata di un'entità che Home Assistant aggiorna di rado. */
+  update(entity: string): Promise<void>;
   image(entity: string): Promise<string>;
   query(call: ServiceCall): Promise<Record<string, unknown>>;
 }
@@ -40,6 +43,8 @@ const REPLY_MS = 15_000;
 const SLOW_REPLY_MS = 1500;
 // Un esito più vecchio non interessa più a chi apre la pagina.
 const KEEP_COMMAND_MS = 600_000;
+// Home Assistant rilegge Spotify ogni 30 s: durante un comando lo si chiede, ma non a ogni lettura.
+const MUSIC_READ_MS = 2000;
 
 interface ForecastDay {
   datetime: string;
@@ -47,6 +52,12 @@ interface ForecastDay {
   temperature?: number;
   templow?: number;
   precipitation?: number;
+}
+
+interface MediaItem {
+  title: string;
+  media_content_id: string;
+  thumbnail?: string | null;
 }
 
 interface ListItem {
@@ -61,7 +72,23 @@ interface LastCommand {
   params: unknown;
   startedAt: number;
   /** Assente finché il comando è in corso. */
-  end?: { confirmed: Confirmed; at: number; values: BridgeDevice['state']['values'] };
+  end?: {
+    confirmed: Confirmed;
+    at: number;
+    values: BridgeDevice['state']['values'];
+    /** Che cosa non è andato, quando si sa. */
+    reason?: string;
+  };
+}
+
+/** `command` nelle risposte dell'API. */
+interface CommandReport {
+  action: string;
+  params: unknown;
+  status: 'applying' | 'confirmed' | 'failed' | 'unverifiable';
+  ms: number;
+  values?: BridgeDevice['state']['values'];
+  reason?: string;
 }
 
 export function createBridge(
@@ -70,12 +97,14 @@ export function createBridge(
   {
     replyMs = REPLY_MS,
     keepCommandMs = KEEP_COMMAND_MS,
+    musicReadMs = MUSIC_READ_MS,
     trace = () => {},
     drops = () => new Map(),
     ...timing
   }: Partial<Timing> & {
     replyMs?: number;
     keepCommandMs?: number;
+    musicReadMs?: number;
     trace?: Trace;
     /** Cadute Bluetooth da un certo istante, per indirizzo. */
     drops?: (since: number) => Map<string, number>;
@@ -91,6 +120,11 @@ export function createBridge(
   const applied = new Map<string, string>();
   const scenes = new Map<string, string>();
   const commands = new Map<string, LastCommand>();
+  let library: { uri: string; title: string; image: string | null }[] | null = null;
+  let musicReadAt = 0;
+
+  const all = (kind: BridgeDevice['kind']) =>
+    [...devices.values()].filter(device => device.kind === kind);
 
   /** Le lampade Bluetooth si riconoscono dalla fine dell'indirizzo, che è nel nome dell'entità. */
   function dropsOf(device: BridgeDevice): Feature[] {
@@ -121,15 +155,15 @@ export function createBridge(
   }
 
   /** Durate e non orari: l'orologio di chi legge può essere diverso. */
-  function lastCommand(id: string) {
+  function lastCommand(id: string): CommandReport | undefined {
     const last = commands.get(id);
     if (!last) return undefined;
     const { action, params, startedAt, end } = last;
     if (!end) return { action, params, status: 'applying', ms: Date.now() - startedAt };
     if (Date.now() - end.at > keepCommandMs) return undefined;
-    const { confirmed, at, values } = end;
+    const { confirmed, at, values, reason } = end;
     const status = confirmed === null ? 'unverifiable' : confirmed ? 'confirmed' : 'failed';
-    return { action, params, status, ms: at - startedAt, values };
+    return { action, params, status, ms: at - startedAt, values, ...(reason && { reason }) };
   }
 
   async function refresh() {
@@ -156,6 +190,11 @@ export function createBridge(
     call: call => ha.call(call),
     known: id => devices.get(id),
     read: async id => {
+      const known = devices.get(id);
+      if (known?.kind === 'music' && Date.now() - musicReadAt >= musicReadMs) {
+        musicReadAt = Date.now();
+        await ha.update(known.entities.main);
+      }
       await refresh();
       return devices.get(id);
     },
@@ -170,22 +209,76 @@ export function createBridge(
       const manual = store.manual();
       return {
         weather,
-        devices: [...devices.values()].map(
-          ({ entities: _, assumed: _a, light: _l, calibration: _c, state, ...device }) => {
-            const scene = scenes.get(device.id);
-            return {
-              ...device,
-              manual: manual.has(device.id),
-              command: lastCommand(device.id),
-              state: {
-                ...state,
-                values: scene ? { ...state.values, scene } : state.values,
-                read_at: readAt!,
-              },
-            };
-          }
-        ),
+        devices: [...devices.values()]
+          .filter(device => device.kind !== 'music')
+          .map(
+            ({
+              entities: _,
+              assumed: _a,
+              light: _l,
+              playback: _p,
+              calibration: _c,
+              state,
+              ...device
+            }) => {
+              const scene = scenes.get(device.id);
+              return {
+                ...device,
+                manual: manual.has(device.id),
+                command: lastCommand(device.id),
+                state: {
+                  ...state,
+                  values: scene ? { ...state.values, scene } : state.values,
+                  read_at: readAt!,
+                },
+              };
+            }
+          ),
       };
+    },
+
+    /** Che cosa suona, dove si può suonare e com'è andato l'ultimo comando. */
+    music() {
+      const [device] = all('music');
+      if (!device) return { available: false, targets: [] };
+      return {
+        available: device.state.online,
+        id: device.id,
+        values: device.state.values,
+        targets: musicTargets(device, all('speaker')),
+        command: lastCommand(device.id),
+      };
+    },
+
+    /**
+     * Playlist dell'utente. Home Assistant le dà solo con una riproduzione attiva o in pausa:
+     * altrimenti valgono le ultime lette.
+     */
+    async library() {
+      const [device] = all('music');
+      if (!device?.state.online) throw new CommandError(404, 'Spotify non è collegato');
+      if (device.state.values.player) {
+        const { main } = device.entities;
+        const found = await ha.query({
+          service: 'media_player.browse_media',
+          data: {
+            entity_id: main,
+            media_content_type: 'spotify://current_user_playlists',
+            media_content_id: 'current_user_playlists',
+          },
+        });
+        const { children = [] } = (found[main] ?? {}) as { children?: MediaItem[] };
+        library = children.map(({ title, media_content_id, thumbnail }) => ({
+          uri: media_content_id,
+          title,
+          image: thumbnail ?? null,
+        }));
+        return { items: library, stale: false };
+      }
+      if (!library) {
+        throw new CommandError(409, 'Playlist non ancora lette: avvia la musica una volta');
+      }
+      return { items: library, stale: true };
     },
 
     async map(id: string) {
@@ -245,7 +338,7 @@ export function createBridge(
       trace(device.id, 'request', { action, params });
       let job: Job | null;
       try {
-        job = commandJob(device, String(action), params);
+        job = commandJob(device, String(action), params, () => all('speaker'));
       } catch (error) {
         throw new CommandError(400, (error as Error).message);
       }
@@ -263,8 +356,12 @@ export function createBridge(
       const last: LastCommand = { action: String(action), params, startedAt: started };
       commands.set(device.id, last);
       const finish = (confirmed: Confirmed) => {
-        const { values } = (devices.get(device.id) ?? device).state;
-        last.end = { confirmed, at: Date.now(), values };
+        const now = devices.get(device.id) ?? device;
+        const reason =
+          confirmed === false && now.kind === 'music'
+            ? musicFailure(now, String(action), (params ?? {}) as Record<string, unknown>)
+            : undefined;
+        last.end = { confirmed, at: Date.now(), values: now.state.values, reason };
       };
       // `set_auto` cambia solo il bridge: non c'è nulla da aspettare.
       if (!job) {
@@ -277,7 +374,8 @@ export function createBridge(
         if (confirmed === false && scene && scenes.get(device.id) === scene) {
           scenes.delete(device.id);
         }
-        return { confirmed, pending: false };
+        const reason = last.end?.reason;
+        return { confirmed, pending: false, ...(reason && { reason }) };
       });
       // Chi conferma dopo minuti non fa aspettare la pagina: l'esito lo legge poi.
       const wait = job.slowMs ? Math.min(SLOW_REPLY_MS, replyMs) : replyMs;
@@ -319,9 +417,7 @@ export function createBridge(
           weather,
           slot: slotNow(hour, sun, store.flag('sunset')),
           presets: store.presets(),
-          lamps: [...devices.values()].filter(
-            device => device.kind === 'light' && !sender.busy(device.id)
-          ),
+          lamps: all('light').filter(device => !sender.busy(device.id)),
           manual: store.manual(),
         },
         applied

@@ -27,6 +27,7 @@ const ha = {
     { entity_id: 'light.a', state: 'on', attributes: { brightness: 128 } },
     { entity_id: 'weather.casa', state: 'sunny', attributes: {} },
   ],
+  update: async () => {},
   call: async (call: ServiceCall) => void calls.push(call),
   image: async () => 'data:image/png;base64,AA==',
   query: async (_call: ServiceCall): Promise<Record<string, unknown>> => ({}),

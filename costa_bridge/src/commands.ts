@@ -4,6 +4,7 @@ import type { Values } from './contract.ts';
 import type { BridgeDevice } from './devices.ts';
 import { featureValue } from './features.ts';
 import { lampJob, toneColor, type LampTarget } from './lamp.ts';
+import { musicJob } from './music.ts';
 import type { Job, ServiceCall } from './sender.ts';
 
 const MEDIA = {
@@ -94,12 +95,18 @@ function lampTarget(action: string, clean: Record<string, unknown>): LampTarget 
  * Lavoro da inviare, `null` se non serve toccare il dispositivo (`set_auto`). Un comando fuori
  * catalogo, o che il dispositivo non sa eseguire, è un errore: non arriva a Home Assistant.
  */
-export function commandJob(device: BridgeDevice, action: string, params: unknown): Job | null {
+export function commandJob(
+  device: BridgeDevice,
+  action: string,
+  params: unknown,
+  speakers: () => BridgeDevice[] = () => []
+): Job | null {
   const clean = parseCommand(device.kind, action, params);
   if (!clean) throw new Error('comando non ammesso');
   if (action === 'set_auto') return null;
   // Prima delle lampade: altrimenti ogni loro impostazione diventa un «accendi».
   if (action === 'set_feature') return featureJob(device, String(clean.feature), clean.value);
+  if (device.kind === 'music') return musicJob(device, action, clean, speakers);
   if (device.kind === 'light') return lampJob(device, lampTarget(action, clean));
   const reached = confirmation(action, clean);
   // Ripetere il boost lo spegne: Netatmo lo tratta come un interruttore.

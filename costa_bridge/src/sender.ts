@@ -27,6 +27,14 @@ export interface Job {
    * ripetere l'invio, che nel frattempo è già arrivato.
    */
   slowMs?: number;
+  /** Comandi con la stessa coda partono uno alla volta, ognuno dopo l'esito del precedente. */
+  queue?: string;
+  /** Passi e verifica decisi a ogni tentativo, sullo stato appena riletto. */
+  plan?(device: BridgeDevice): Partial<Job>;
+  /** Quale attesa di `Timing` vale per la verifica: di norma `verifyMs`. */
+  verify?: 'verifyMs' | 'musicVerifyMs';
+  /** Meno tentativi di quelli previsti da `Timing.retryMs`. */
+  maxRetries?: number;
   /** Il comando non serve più (es. luce spenta da altri): si smette senza insistere. */
   obsolete?(device: BridgeDevice): boolean;
   /** Unisce questo comando a quello precedente della stessa corsia, non ancora concluso. */
@@ -44,6 +52,8 @@ export interface Timing {
   slowPollMs: number;
   /** Quanto si aspetta che lo stato rifletta il comando. */
   verifyMs: number;
+  /** Spotify aggiorna in 1-2 s; se tarda, Home Assistant rilegge al più ogni 10. */
+  musicVerifyMs: number;
   /** Attese prima dei nuovi tentativi: la loro lunghezza ne fissa il numero. */
   retryMs: number[];
   /** Oltre, non si comincia un altro tentativo: chi ha cambiato la luce altrove ha ragione. */
@@ -56,6 +66,7 @@ export const TIMING: Timing = {
   carefulPollMs: 2000,
   slowPollMs: 5000,
   verifyMs: 8000,
+  musicVerifyMs: 20_000,
   retryMs: [3000, 8000, 15_000],
   giveUpMs: 120_000,
 };
@@ -83,6 +94,7 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
   const time = { ...TIMING, ...timing };
   const active = new Map<string, Entry>();
   const lastSent = new Map<string, number>();
+  const queues = new Map<string, Promise<unknown>>();
 
   const obsolete = ({ device, obsolete }: Job) => {
     const current = known(device);
@@ -146,13 +158,21 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
         // Stato presunto da Home Assistant: non prova nulla.
         if (!device || device.assumed) return null;
         good = device.state.online && job.reached(device) ? good + 1 : 0;
-        trace(job.device, 'read', { good, light: device.light, ...device.state });
+        trace(job.device, 'read', {
+          good,
+          light: device.light,
+          playback: device.playback,
+          ...device.state,
+        });
       } catch (error) {
         degraded('verify', job, error);
         good = 0;
       }
       if (good >= needed) return true;
-      if (!fresh() || (good === 0 && Date.now() - started >= (job.slowMs ?? time.verifyMs)))
+      if (
+        !fresh() ||
+        (good === 0 && Date.now() - started >= (job.slowMs ?? time[job.verify ?? 'verifyMs']))
+      )
         return false;
       await pause(
         entry,
@@ -160,6 +180,30 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
       );
       if (!fresh()) return false;
     }
+  }
+
+  /** Completa il lavoro sullo stato di adesso. `false` se non si può nemmeno inviare. */
+  async function prepare(entry: Entry): Promise<boolean> {
+    const { job, version } = entry;
+    if (!job.plan) return true;
+    try {
+      const device = await read(job.device);
+      if (!device) throw new Error('dispositivo non trovato');
+      if (entry.version === version) entry.job = { ...job, ...job.plan(device) };
+      return true;
+    } catch (error) {
+      degraded('plan', job, error);
+      return false;
+    }
+  }
+
+  /** Aspetta il proprio turno nella coda del lavoro, se ne ha una. */
+  function inTurn(entry: Entry): Promise<Confirmed> {
+    const { queue } = entry.job;
+    if (!queue) return run(entry);
+    const turn = (queues.get(queue) ?? Promise.resolve()).then(() => run(entry));
+    queues.set(queue, turn);
+    return turn;
   }
 
   async function run(entry: Entry): Promise<Confirmed> {
@@ -173,13 +217,16 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
         attempt = 0;
         started = Date.now();
       }
-      const sent = await transmit(entry, fresh);
+      const ready = await prepare(entry);
+      if (!fresh()) continue;
+      const sent = ready && (await transmit(entry, fresh));
       if (!fresh()) continue;
       if (obsolete(entry.job)) return null;
       const confirmed = sent && (await verify(entry, fresh));
       if (!fresh()) continue;
       if (obsolete(entry.job)) return null;
-      const wait = time.retryMs[attempt++];
+      const wait = attempt < (entry.job.maxRetries ?? Infinity) ? time.retryMs[attempt] : undefined;
+      attempt++;
       if (
         confirmed !== false ||
         !entry.job.repeatable ||
@@ -208,7 +255,7 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
       }
       const entry: Entry = { job, version: 0, wake: () => {}, outcome: Promise.resolve(null) };
       if (job.lane !== null) active.set(job.lane, entry);
-      entry.outcome = run(entry).then(confirmed => {
+      entry.outcome = inTurn(entry).then(confirmed => {
         if (job.lane !== null) active.delete(job.lane);
         trace(job.device, 'outcome', { confirmed, ms: Date.now() - started });
         return confirmed;

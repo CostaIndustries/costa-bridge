@@ -16,6 +16,8 @@ Ogni richiesta porta `Authorization: Bearer <api_key>`. Errori: `{ "error": "...
 | `POST /v1/commands` `{ device, action, params }` | `{ ok, confirmed, pending, ms, values }` (`confirmed`: `null` se il dispositivo non riporta l'esito; `pending`: dopo 15 s si risponde ma il lavoro prosegue); 400 non ammesso, 404 sconosciuto, 502 non eseguito |
 | `POST /v1/netatmo` | Notifiche di Netatmo: l'unico indirizzo senza chiave, vale la firma `X-Netatmo-secret` controllata da `costa_smarther`. `{ ok }`; 403 firma assente o falsa, 413 oltre 64 KB, 429 oltre 60 al minuto |
 | `GET /v1/map?device` | `{ image }` (data URL della mappa del robot); 404 se non c'è |
+| `GET /v1/music` | `{ available, id, values, targets: [{ name, via, device?, group, online }], command }`: Spotify, dove si può suonare (`via`: `spotify` o `alexa`) e l'ultimo comando |
+| `GET /v1/music/library` | `{ items: [{ uri, title, image }], stale }`: playlist dell'utente; `stale` se sono le ultime lette; 409 se non sono mai state lette |
 | `GET /v1/history?device&metric&range=24h\|7d\|30d\|1y` | `{ points: [{ ts, min, avg, max }] }` |
 | `GET /v1/lists` | `{ lists: [{ id, items: [{ id, text, done }] }] }`: liste di Alexa, lette al momento |
 | `GET /v1/forecast` | `{ days: [{ ts, text, high, low, rain }] }`: previsioni, lette al momento |
@@ -36,6 +38,7 @@ Azioni ammesse (`src/catalog.ts`):
 - aspirapolvere: `start`, `pause`, `stop`, `return_to_base`, `locate`, `clean_rooms {rooms: "1,3"}`,
   `clean_spot {x, y}` e `clean_zone {x0, y0, x1, y1}` in pixel della mappa;
 - Alexa: `list_add {list, item}`, `list_done {list, item, on}`, `list_remove {list, item}`;
+- musica (`device`: `music`): `play {target, uri?, title?}`, `media {command}`, `set_volume {value}`;
 - tutti: `set_feature {feature, value}`.
 
 ### Funzioni
@@ -47,7 +50,7 @@ in `unhandled`: nulla si perde in silenzio.
 
 `command` è l'ultimo comando ricevuto dall'API: `{ action, params, status, ms, values }`, con `status`
 `applying`, `confirmed`, `failed` o `unverifiable`. Manca se non ce n'è uno, dopo 10 minuti dalla fine e
-dopo un riavvio. Quelli della Tonalità intelligente non compaiono.
+dopo un riavvio. Per la musica, `reason` dice perché non è riuscito. Quelli della Tonalità intelligente non compaiono.
 
 Un cambiamento incompatibile richiede `/v2`.
 
@@ -60,6 +63,15 @@ risposta `pending` dopo 1,5 s e fino a 10 minuti di attesa della conferma. Un co
 ripetibili partono una volta sola. Le lampade (`src/lamp.ts`) ricevono intensità e colore separati:
 insieme, la Govee H600C può tenere il colore vecchio dichiarando il nuovo.
 Se la lampada dichiara il falso, la verifica non può accorgersene.
+
+## Musica
+
+`src/music.ts`: Spotify sugli Echo, attraverso l'integrazione Spotify di Home Assistant. Se Spotify vede
+l'altoparlante, i comandi vanno a Spotify; altrimenti la richiesta è una frase detta ad Alexa
+(«riproduci … da Spotify su …»), che vuole il `title` e può capire un altro brano. I comandi partono
+uno alla volta: di più volumi in attesa vale l'ultimo, i cambi di brano si fanno tutti. Prima di ognuno
+si rilegge lo stato e dopo si verifica dispositivo e brano; se non torna si riprova una volta sola (mai
+un cambio di brano). Un Echo muto dentro un gruppo non si può riconoscere: Alexa non lo riporta.
 
 ## Lampade Govee H6008 via Bluetooth
 

@@ -41,6 +41,8 @@ export interface BridgeDevice {
     minKelvin: number;
     maxKelvin: number;
   };
+  /** Spotify: brano e secondi trascorsi, per verificare i comandi. */
+  playback?: { track: string | null; position: number | null };
   /** Robot: tre punti noti sia sull'immagine della mappa sia nella casa. */
   calibration?: { vacuum: Point; map: Point }[];
   /** Entità da usare nei comandi. */
@@ -105,6 +107,7 @@ function kindAndMain(
   if (vacuum) return { kind: 'vacuum', main: vacuum };
   const maker = `${entity.manufacturer ?? ''} ${entity.model ?? ''}`.toLowerCase();
   const player = first('media_player');
+  if (player && entity.domain === 'spotify') return { kind: 'music', main: player };
   if (/playstation|ps5/.test(maker)) {
     const main = player ?? first('switch') ?? states[0];
     return { kind: 'console', main };
@@ -139,7 +142,7 @@ function mainValues(kind: DeviceKind, { state, attributes }: HaState): Values {
       heating: attributes.hvac_action ? attributes.hvac_action === 'heating' : null,
     };
   }
-  if (kind === 'tv' || kind === 'speaker' || kind === 'console') {
+  if (kind === 'tv' || kind === 'speaker' || kind === 'console' || kind === 'music') {
     return {
       on: !['off', 'standby', ...UNAVAILABLE].includes(state),
       volume: attributes.volume_level == null ? null : Math.round(attributes.volume_level * 100),
@@ -168,6 +171,7 @@ function groupOf(entities: HaEntity[]): (entity: HaEntity) => string {
     }
   }
   return entity => {
+    if (entity.domain === 'spotify') return 'music';
     const service = SERVICES[entity.domain ?? ''];
     if (service && (entity.service || ALWAYS_SERVICE.includes(entity.domain!))) return service.id;
     const owners = thermostats.get(entity.entry ?? '');
@@ -261,7 +265,7 @@ export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDev
     // Solo i comandi multimediali che il dispositivo dichiara di avere.
     const bits = Number(main.attributes.supported_features ?? 0);
     const media = Object.entries(MEDIA_FEATURES).filter(([, bit]) => bits & bit);
-    if ((kind === 'speaker' || kind === 'tv') && media.length) {
+    if (['speaker', 'tv', 'music'].includes(kind) && media.length) {
       values.media = media.map(([name]) => name).join('|');
     }
     if (kind === 'tv') values.can_turn_on = (bits & CAN_TURN_ON) > 0;
@@ -303,6 +307,13 @@ export function buildDevices(entities: HaEntity[], states: HaState[]): BridgeDev
                 rgb: main.attributes.rgb_color ?? null,
                 minKelvin: main.attributes.min_color_temp_kelvin ?? 0,
                 maxKelvin: main.attributes.max_color_temp_kelvin ?? Infinity,
+              }
+            : undefined,
+        playback:
+          kind === 'music'
+            ? {
+                track: main.attributes.media_content_id ?? null,
+                position: main.attributes.media_position ?? null,
               }
             : undefined,
         calibration: map?.attributes.calibration_points,

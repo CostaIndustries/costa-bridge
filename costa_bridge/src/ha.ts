@@ -56,6 +56,10 @@ export function homeAssistant(baseUrl: string, token: string) {
       };
       return service_response;
     },
+    /** Chiede all'integrazione di rileggere adesso, senza aspettare il suo giro. */
+    update: async (entity: string) => {
+      await request('services/homeassistant/update_entity', { entity_id: entity });
+    },
     call: async ({ service, data }: ServiceCall) => {
       await request(`services/${service.replace('.', '/')}`, data, CALL_TIMEOUT_MS);
     },
