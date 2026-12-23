@@ -103,6 +103,8 @@ const LABELS: Label[] = [
   label(/_water_volume$/, 'Acqua'),
   // Clima
   label(/_boiler$/, 'Caldaia accesa'),
+  label(/_open_window$/, 'Finestra aperta'),
+  label(/\.smarther_wifi$/, 'Segnale Wi-Fi', 'health'),
   label(/_setpoint_mode$/, 'Come è regolato'),
   label(/_setpoint_end_time$/, 'Regolazione fino a'),
   label(/_schedule$/, 'Programma'),
@@ -153,6 +155,7 @@ const ATTRIBUTES: Record<string, [string, string, FeatureGroup, string?][]> = {
     ['dnd_start', 'Non disturbare dalle', 'data'],
     ['dnd_end', 'Non disturbare fino alle', 'data'],
   ],
+  climate: [['stale_since', 'Dati fermi dalle', 'health']],
   weather: [
     ['temperature', 'Temperatura fuori', 'data', '°C'],
     ['humidity', 'Umidità fuori', 'data', '%'],
@@ -206,6 +209,8 @@ const TEXTS: Record<string, string> = {
   max: 'Boost',
   away: 'Assente',
   hg: 'Antigelo',
+  frost_guard: 'Antigelo',
+  boost: 'Boost',
   all: 'Tutti',
   create_backup: 'Backup in corso',
   power_on_reboot: 'Ritorno della corrente',
@@ -318,7 +323,19 @@ function fromAttributes(state: HaState): Feature[] {
   return (ATTRIBUTES[domain(state.entity_id)] ?? []).flatMap(([key, text, group, unit]) => {
     const value = state.attributes[key];
     if (value === undefined || value === null || value === '') return [];
-    return [{ id: `${state.entity_id}#${key}`, label: text, group, type: 'reading', value, unit }];
+    const time = /^\d{4}-\d\d-\d\dT/.test(String(value));
+    const id = `${state.entity_id}#${key}`;
+    return [
+      {
+        id,
+        label: text,
+        group,
+        type: 'reading',
+        value,
+        unit,
+        ...(time && { time: true as const }),
+      },
+    ];
   });
 }
 

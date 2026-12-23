@@ -53,7 +53,7 @@ jobs:
         run: docker build --build-arg BUILD_VERSION="$VERSION" costa_bridge
 
   govee:
-    name: 💡 Integrazione Bluetooth
+    name: 💡 Integrazioni
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -65,6 +65,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" -w /src python:3.14 sh -c '
             pip install -q -r tests/govee/requirements.txt &&
-            ruff check custom_components tests/govee &&
-            ruff format --check custom_components tests/govee &&
-            cd tests/govee && pytest -q -p no:cacheprovider'
+            ruff check custom_components tests/govee tests/smarther &&
+            ruff format --check custom_components tests/govee tests/smarther &&
+            (cd tests/govee && pytest -q -p no:cacheprovider) &&
+            (cd tests/smarther && pytest -q -p no:cacheprovider)'

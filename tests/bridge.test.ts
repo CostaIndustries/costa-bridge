@@ -167,6 +167,20 @@ test('ogni entità diventa una funzione, oppure è dichiarata non gestita', () =
   assert.deepEqual(device.unhandled, ['siren.r']);
 });
 
+test('le impostazioni di una lampada non diventano un «accendi»', () => {
+  const [lamp] = build({
+    'light.a': ['on', { supported_color_modes: ['color_temp'] }],
+    'button.a_identify': ['unknown'],
+    'number.a_on_transition': ['0', { min: 0, max: 100, step: 1 }],
+  });
+  const steps = (feature: string, value: unknown) =>
+    commandJob(lamp, 'set_feature', { feature, value })!.steps;
+  assert.deepEqual(steps('button.a_identify', true), [
+    { service: 'button.press', data: { entity_id: 'button.a_identify' } },
+  ]);
+  assert.equal(steps('number.a_on_transition', 3)[0].service, 'number.set_value');
+});
+
 test('una data è una data, qualunque sia la categoria', () => {
   const [device] = build({
     'sensor.l_uptime': ['2026-12-23T13:04:18+00:00', { device_class: 'uptime' }],
@@ -209,11 +223,14 @@ test('termostato: caldaia e programma stanno con lui, i limiti sono i suoi', () 
   };
   const devices = build(
     {
-      'climate.c': ['auto', attributes],
-      'binary_sensor.t_boiler': ['on'],
-      'select.casa_schedule': ['Comfort', { options: ['Comfort', 'Ottimale'] }],
+      'climate.c': ['auto', { ...attributes, stale_since: '2026-12-23T17:00:00+00:00' }],
+      'binary_sensor.smarther_boiler': ['on'],
+      'binary_sensor.smarther_open_window': ['off'],
+      'sensor.smarther_setpoint_mode': ['frost_guard'],
+      'sensor.smarther_wifi': ['55'],
+      'select.smarther_schedule': ['Comfort', { options: ['Comfort', 'Ottimale'] }],
     },
-    id => ({ device: id, entry: 'netatmo' })
+    id => ({ device: id, entry: 'smarther' })
   );
   assert.equal(devices.length, 1);
   const [thermostat] = devices;
@@ -221,22 +238,35 @@ test('termostato: caldaia e programma stanno con lui, i limiti sono i suoi', () 
   assert.equal(thermostat.state.values.heating, true);
   assert.deepEqual(
     thermostat.features.map(f => f.label),
-    ['Caldaia accesa', 'Programma']
+    [
+      'Dati fermi dalle',
+      'Caldaia accesa',
+      'Finestra aperta',
+      'Come è regolato',
+      'Segnale Wi-Fi',
+      'Programma',
+    ]
   );
+  assert.equal(thermostat.features[0].time, true);
+  assert.equal(thermostat.features[3].text, 'Antigelo');
   const send = (action: string, params: object) => commandJob(thermostat, action, params)!;
   assert.throws(() => send('set_setpoint', { value: 31 }), /limiti/);
   assert.throws(() => send('set_preset', { preset: 'off' }), /sconosciuto/);
   assert.throws(() => send('set_mode', { mode: 'heat' }), /non ammesso/);
-  // Tornare al programma annulla anche la temperatura impostata a mano.
+  // Annullare una temperatura messa a mano spetta all'integrazione: qui un comando solo.
   assert.deepEqual(
     send('set_preset', { preset: 'schedule' }).steps.map(step => step.service),
-    ['climate.set_preset_mode', 'netatmo.clear_temperature_setting']
+    ['climate.set_preset_mode']
   );
+  assert.deepEqual(send('set_preset', { preset: 'away', minutes: 60 }).steps[0], {
+    service: 'costa_smarther.set_mode_for',
+    data: { entity_id: 'climate.c', mode: 'away', minutes: 60 },
+  });
   // Un secondo boost lo spegnerebbe.
   assert.equal(send('set_preset', { preset: 'boost' }).repeatable, false);
   assert.deepEqual(send('set_preset', { preset: 'boost', minutes: 30 }).steps[0], {
-    service: 'netatmo.set_temperature_with_time_period',
-    data: { entity_id: 'climate.c', target_temperature: 30, time_period: { minutes: 30 } },
+    service: 'costa_smarther.set_temperature_for',
+    data: { entity_id: 'climate.c', temperature: 30, minutes: 30 },
   });
 });
 

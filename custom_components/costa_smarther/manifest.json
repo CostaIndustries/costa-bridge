@@ -1,0 +1,13 @@
+{
+  "domain": "costa_smarther",
+  "name": "COSTA Smarther",
+  "after_dependencies": ["costa_govee_ble"],
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["application_credentials"],
+  "documentation": "https://github.com/CostaIndustries/costa-bridge",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "0.1.0"
+}
