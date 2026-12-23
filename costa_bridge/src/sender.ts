@@ -4,6 +4,7 @@
 import {
   AMAZON_TIMING,
   amazonChannel,
+  travelsAlone,
   usesAmazon,
   type AmazonTiming,
   type HaFailure,
@@ -48,7 +49,7 @@ export interface Job {
   obsolete?(device: BridgeDevice): boolean;
   /** Due comandi uguali in attesa di partire valgono uno: chi ripreme non lo vuole due volte. */
   same?: string;
-  /** Il servizio ha rifiutato il comando anche al secondo invio. */
+  /** Il servizio ha rifiutato il comando anche dopo i nuovi invii. */
   onRefused?(): void;
   /** Unisce questo comando a quello precedente della stessa corsia, non ancora concluso. */
   merge?(previous: Job): Job;
@@ -149,9 +150,9 @@ export function createSender({ call, known, read, failures, timing, trace = () =
     if (!usesAmazon(step, known(entry.job.device))) return true;
     const since = Date.now();
     entry.queued = true;
-    const request = await amazon(entry, fresh);
+    const request = await amazon(travelsAlone(step));
     entry.queued = false;
-    if (!request) return false;
+    if (!fresh()) return false;
     const waited = Date.now() - since;
     if (waited >= time.amazonJoinMs) trace(entry.job.device, 'queued', { ms: waited });
     entry.request = request;
@@ -269,14 +270,14 @@ export function createSender({ call, known, read, failures, timing, trace = () =
     let version = -1;
     let attempt = 0;
     let started = 0;
-    let resent = false;
+    let refusals = 0;
     const fresh = () => version === entry.version;
     for (;;) {
       if (!fresh()) {
         version = entry.version;
         attempt = 0;
         started = Date.now();
-        resent = false;
+        refusals = 0;
       }
       const ready = await prepare(entry);
       if (!fresh()) continue;
@@ -289,12 +290,11 @@ export function createSender({ call, known, read, failures, timing, trace = () =
       // Un comando rifiutato non è mai stato eseguito: si può rimandare anche un annuncio.
       if (sent && confirmed !== true && (await entry.request?.refused)) {
         if (!fresh()) continue;
-        if (resent) {
+        if (++refusals > time.amazonRetries) {
           entry.job.onRefused?.();
           return false;
         }
-        resent = true;
-        trace(entry.job.device, 'retry', { refused: true });
+        trace(entry.job.device, 'retry', { refused: refusals });
         continue;
       }
       if (!fresh()) continue;

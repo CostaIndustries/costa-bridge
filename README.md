@@ -67,15 +67,17 @@ Se la lampada dichiara il falso, la verifica non può accorgersene.
 ### Alexa e i rifiuti di Amazon
 
 Suoni, frasi, annunci, domande, volume degli Echo e avvio della musica arrivano ad Amazon dalla stessa
-porta, che rifiuta le richieste ravvicinate (HTTP 429). `src/channels.ts` li mette in fila: 4 s fra una
-richiesta e l'altra, il doppio dopo ogni rifiuto (fino a 16 s), di nuovo 4 dopo un minuto senza rifiuti.
-Il limite non è dichiarato: i 4 s sono una stima da correggere con la traccia (`queued`, `refused`). Lo
+porta, che rifiuta le richieste (HTTP 429) quando nell'ultimo minuto sono tante. Il limite non è
+dichiarato; misurato il 23/12/2026 su 121 richieste: fino a 3 nel minuto prima 2 rifiuti su 88, da 4 in
+su 10 su 33, mentre la distanza fra due richieste conta poco. Perciò `src/channels.ts` ne manda una
+ogni 4 s e chi aspetta parte insieme, in una richiesta sola; domande e avvio della musica viaggiano da
+soli. Dopo un rifiuto la distanza raddoppia (fino a 16 s) e torna a 4 dopo un minuto senza rifiuti. Lo
 stesso suono o la stessa frase, ripremuti mentre aspettano, partono una volta sola. Gli altri servizi non
 aspettano questa fila.
 
 Home Assistant risponde «ok» prima di scrivere ad Amazon: il rifiuto compare solo nel suo registro degli
 errori (`system_log/list`), dopo circa 7,5 s, e si attribuisce al comando in base all'ora. Un comando
-rifiutato si rimanda una volta; al secondo rifiuto è `failed` con il motivo. Se il registro non si legge
+rifiutato si rimanda fino a tre volte; poi è `failed` con il motivo. Se il registro non si legge
 l'esito resta `unverifiable`. Dipende dal testo di quell'errore: se l'integrazione lo cambia, i rifiuti
 non si vedono più. I comandi dati a voce o dall'app Alexa non passano di qui.
 

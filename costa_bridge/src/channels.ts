@@ -13,13 +13,14 @@ export interface HaFailure {
 }
 
 export interface AmazonTiming {
+  /** Nuovi invii di un comando rifiutato. */
+  amazonRetries: number;
   /** Distanza fra due richieste ad Amazon; raddoppia a ogni rifiuto, fino a `amazonMaxGapMs`. */
   amazonGapMs: number;
   amazonMaxGapMs: number;
   /** Senza rifiuti per questo tempo la distanza torna quella di base. */
   amazonCalmMs: number;
-  /** I passi di uno stesso comando entro questo tempo fanno una richiesta sola: l'integrazione li
-   *  unisce (0,3 s). */
+  /** Chi arriva entro questo tempo dalla partenza sale ancora: l'integrazione unisce per 0,3 s. */
   amazonJoinMs: number;
   /** Quando un rifiuto è di certo nel registro: l'integrazione ritenta dopo 2 e 5 s, poi lo scrive. */
   amazonCheckMs: number;
@@ -28,6 +29,7 @@ export interface AmazonTiming {
 }
 
 export const AMAZON_TIMING: AmazonTiming = {
+  amazonRetries: 3,
   amazonGapMs: 4000,
   amazonMaxGapMs: 16_000,
   amazonCalmMs: 60_000,
@@ -39,6 +41,13 @@ export const AMAZON_TIMING: AmazonTiming = {
 /** Una richiesta partita: dice se è stata rifiutata, `null` se non si riesce a saperlo. */
 export interface Request {
   refused: Promise<boolean | null>;
+}
+
+interface Turn {
+  alone: boolean;
+  /** `Infinity` finché non parte. */
+  openedAt: number;
+  request: Promise<Request>;
 }
 
 // Il volume di un Echo passa dalla stessa porta di suoni e frasi; pausa e «non disturbare» no.
@@ -56,10 +65,17 @@ export function usesAmazon({ service }: ServiceCall, device?: BridgeDevice): boo
   );
 }
 
+// Come nelle routine dell'app Alexa, dove possono stare solo in fondo: viaggiano da soli.
+const ALONE = ['alexa_devices.send_text_command', 'alexa_devices.send_info_skill'];
+
+export const travelsAlone = ({ service }: ServiceCall) => ALONE.includes(service);
+
 /**
- * Amazon rifiuta le richieste ravvicinate (HTTP 429), ma Home Assistant risponde «ok» prima di
- * inviarle: il rifiuto si legge solo nel suo registro. Il limite non è dichiarato e varia, quindi
- * la distanza si allarga quando arriva un rifiuto.
+ * Amazon rifiuta (HTTP 429) quando le richieste sono tante nell'ultimo minuto. Misurato il
+ * 23/12/2026 su 121: fino a 3 nel minuto prima 2 rifiuti su 88, da 4 in su 10 su 33; la distanza
+ * fra due richieste conta poco. Perciò chi aspetta il turno parte insieme, in una richiesta sola.
+ *
+ * Home Assistant risponde «ok» prima di inviarle: il rifiuto si legge solo nel suo registro.
  */
 export function amazonChannel(
   failures: () => Promise<HaFailure[]>,
@@ -68,10 +84,8 @@ export function amazonChannel(
 ) {
   let gap = time.amazonGapMs;
   let openedAt = -Infinity;
-  let openedBy: object | undefined;
-  let line: Promise<unknown> = Promise.resolve();
   let refusedAt = -Infinity;
-  let request: Request = { refused: Promise.resolve(false) };
+  let last: Turn | undefined;
 
   async function check(sentAt: number): Promise<boolean | null> {
     await new Promise(resolve => setTimeout(resolve, time.amazonCheckMs));
@@ -107,25 +121,25 @@ export function amazonChannel(
     return Math.max(0, openedAt + gap - now);
   }
 
-  /**
-   * In fila, uno alla volta e in ordine d'arrivo. Da chiamare subito prima dell'invio; `null` se
-   * intanto il comando non serve più (`wanted`), e allora non consuma il turno.
-   */
-  return function enter(owner: object, wanted: () => boolean): Promise<Request | null> {
-    if (owner === openedBy && Date.now() - openedAt <= time.amazonJoinMs) {
-      return Promise.resolve(request);
+  async function open(turn: Turn, before?: Turn): Promise<Request> {
+    await before?.request;
+    for (let ms = wait(); ms > 0; ms = wait()) {
+      await new Promise(resolve => setTimeout(resolve, ms));
     }
-    const turn = line.then(async () => {
-      for (let ms = wait(); ms > 0 && wanted(); ms = wait()) {
-        await new Promise(resolve => setTimeout(resolve, ms));
-      }
-      if (!wanted()) return null;
-      openedAt = Date.now();
-      openedBy = owner;
-      request = { refused: check(openedAt) };
-      return request;
-    });
-    line = turn;
-    return turn;
+    openedAt = turn.openedAt = Date.now();
+    return { refused: check(openedAt) };
+  }
+
+  /**
+   * Aspetta il prossimo turno e sale con gli altri che lo aspettano; con `alone` ne prende uno suo.
+   * Da chiamare subito prima dell'invio: l'ordine d'arrivo si conserva.
+   */
+  return function enter(alone: boolean): Promise<Request> {
+    const boarding = last && Date.now() - last.openedAt <= time.amazonJoinMs;
+    if (last && boarding && !alone && !last.alone) return last.request;
+    const turn = { alone, openedAt: Infinity } as Turn;
+    turn.request = open(turn, last);
+    last = turn;
+    return turn.request;
   };
 }

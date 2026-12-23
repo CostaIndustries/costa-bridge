@@ -7,14 +7,19 @@ import type { HaFailure } from '../costa_bridge/src/channels.ts';
 import type { ServiceCall } from '../costa_bridge/src/sender.ts';
 import { openStore } from '../costa_bridge/src/store.ts';
 
-const GAP = 60;
-const CHECK = 40;
-const LOGGED_AFTER = 25;
+const GAP = 150;
+const CHECK = 120;
+const LOGGED_AFTER = 60;
+const JOIN = 60;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** `refuse` dice quali richieste (contate da 0) Amazon rifiuta. */
+/**
+ * `refuse` dice quali richieste (contate da 0) Amazon rifiuta. Come la libreria vera, i comandi
+ * arrivati insieme fanno una richiesta sola.
+ */
 async function house({ refuse = (_: number): boolean => false, blind = false } = {}) {
-  const sent: { at: number; call: ServiceCall }[] = [];
+  const requests: { at: number; calls: ServiceCall[] }[] = [];
+  const others: string[] = [];
   const log: HaFailure[] = [];
   const entity = (entity_id: string, device: string, domain: string) => ({
     entity_id,
@@ -48,8 +53,10 @@ async function house({ refuse = (_: number): boolean => false, blind = false } =
         return log;
       },
       call: async call => {
-        const index = sent.push({ at: Date.now(), call }) - 1;
-        if (!refuse(index)) return;
+        if (call.service.startsWith('vacuum.')) return void others.push(call.service);
+        const open = requests.at(-1);
+        if (open && Date.now() - open.at < JOIN) return void open.calls.push(call);
+        if (!refuse(requests.push({ at: Date.now(), calls: [call] }) - 1)) return;
         setTimeout(() => {
           // Una voce sola, con l'ora dell'ultima volta: così fa `system_log`.
           log[0] = {
@@ -68,77 +75,78 @@ async function house({ refuse = (_: number): boolean => false, blind = false } =
       retryMs: [1],
       replyMs: 2000,
       amazonGapMs: GAP,
-      amazonMaxGapMs: GAP * 4,
+      amazonMaxGapMs: GAP * 2,
       amazonCalmMs: 10_000,
       amazonJoinMs: 5,
       amazonCheckMs: CHECK,
-      amazonSpreadMs: 30,
+      amazonSpreadMs: 100,
     }
   );
   await bridge.refresh();
   const command = () => bridge.snapshot().devices.find(({ id }) => id === 'echo')!.command;
-  const gaps = () => sent.slice(1).map(({ at }, index) => at - sent[index].at);
-  return { bridge, sent, command, gaps };
+  const gaps = () => requests.slice(1).map(({ at }, index) => at - requests[index].at);
+  /** Che cosa è partito, richiesta per richiesta. */
+  const sent = () =>
+    requests.map(({ calls }) => calls.map(({ data }) => data.sound ?? data.text_command));
+  return { bridge, sent, others, command, gaps };
 }
 
+// Distanze confrontate con un margine: a computer carico un invio si annota in ritardo.
 /** Tocchi in sequenza, come da una mano vera. */
 async function press(bridge: Awaited<ReturnType<typeof house>>['bridge'], all: object[]) {
   const replies = [];
   for (const params of all) {
     replies.push(bridge.command('echo', 'sound', params));
-    await sleep(10);
+    // Il primo dev'essere già partito: gli altri aspettano il turno dopo.
+    if (replies.length === 1) await sleep(50);
   }
   return replies;
 }
 
-const sound = (name: string) => ({ sound: name });
-const [BELL, HORN, CAT] = ['bell_02', 'air_horn_03', 'amzn_sfx_cat_meow_1x_01'].map(sound);
+const NAMES = ['bell_02', 'air_horn_03', 'amzn_sfx_cat_meow_1x_01'];
+const [BELL, HORN, CAT] = NAMES.map(sound => ({ sound }));
 
-test('suoni diversi partono tutti, distanziati; intanto risultano in coda', async () => {
+test('chi aspetta il turno parte insieme, in ordine; intanto risulta in coda', async () => {
   const { bridge, sent, command, gaps } = await house();
   const all = await press(bridge, [BELL, HORN, CAT]);
-  assert.equal(sent.length, 1);
+  assert.deepEqual(sent(), [[BELL.sound]]);
   assert.equal(command()?.queued, true);
   await Promise.all(all);
-  assert.equal(sent.length, 3);
-  assert.ok(
-    gaps().every(gap => gap >= GAP - 2),
-    `distanze ${gaps()}`
-  );
+  assert.deepEqual(sent(), [[BELL.sound], [HORN.sound, CAT.sound]]);
+  assert.ok(gaps()[0] >= GAP * 0.8, `distanza ${gaps()[0]}`);
   assert.equal(command()?.status, 'unverifiable');
   assert.equal(command()?.queued, undefined);
 });
 
-test('comandi arrivati nello stesso istante partono comunque in fila, in ordine', async () => {
-  const { bridge, sent, gaps } = await house();
-  await Promise.all([BELL, HORN, CAT].map(params => bridge.command('echo', 'sound', params)));
-  assert.deepEqual(
-    sent.map(({ call }) => call.data.sound),
-    [BELL, HORN, CAT].map(params => params.sound)
-  );
-  assert.ok(gaps().every(gap => gap >= GAP - 2));
+test('una domanda ad Alexa viaggia da sola, e l’ordine resta', async () => {
+  const { bridge, sent } = await house();
+  const replies = await press(bridge, [BELL, HORN]);
+  replies.push(bridge.command('echo', 'ask', { message: 'che ore sono' }));
+  replies.push(bridge.command('echo', 'sound', CAT));
+  await Promise.all(replies);
+  assert.deepEqual(sent(), [[BELL.sound], [HORN.sound], ['che ore sono'], [CAT.sound]]);
 });
 
 test('lo stesso suono ripremuto in attesa parte una volta, ripremuto dopo riparte', async () => {
   const { bridge, sent } = await house();
   await Promise.all(await press(bridge, [BELL, HORN, HORN, HORN]));
-  assert.equal(sent.length, 2);
+  assert.deepEqual(sent(), [[BELL.sound], [HORN.sound]]);
   await bridge.command('echo', 'sound', HORN);
-  assert.equal(sent.length, 3);
+  assert.equal(sent().length, 3);
 });
 
-test('un rifiuto si rimanda una volta, più tardi', async () => {
-  const { bridge, sent, command, gaps } = await house({ refuse: index => index === 0 });
-  await bridge.command('echo', 'speak', { message: 'ciao' });
-  assert.equal(sent.length, 2);
-  assert.ok(gaps()[0] >= GAP * 2 - 2, `distanza ${gaps()[0]}`);
+test('una richiesta rifiutata riparte intera, più tardi', async () => {
+  const { bridge, sent, command, gaps } = await house({ refuse: index => index === 1 });
+  await Promise.all(await press(bridge, [BELL, HORN, CAT]));
+  assert.deepEqual(sent(), [[BELL.sound], [HORN.sound, CAT.sound], [HORN.sound, CAT.sound]]);
+  assert.ok(gaps()[1] >= GAP * 1.6, `distanza ${gaps()[1]}`);
   assert.equal(command()?.status, 'unverifiable');
 });
 
-test('due rifiuti: esito non riuscito con il motivo, anche per chi ha ripremuto', async () => {
+test('sempre rifiutato: tre nuovi invii, poi non riuscito con il motivo, anche per chi ha ripremuto', async () => {
   const { bridge, sent, command } = await house({ refuse: index => index > 0 });
   const [, ...replies] = await Promise.all(await press(bridge, [BELL, HORN, HORN]));
-  assert.equal(sent.length, 3);
+  assert.deepEqual(sent(), [[BELL.sound], ...Array(4).fill([HORN.sound])]);
   for (const reply of replies) {
     assert.equal(reply.confirmed, false);
     assert.match(String('reason' in reply && reply.reason), /Amazon/);
@@ -150,14 +158,15 @@ test('due rifiuti: esito non riuscito con il motivo, anche per chi ha ripremuto'
 test('registro illeggibile: il comando resta non verificabile e non si ripete', async () => {
   const { bridge, sent, command } = await house({ blind: true });
   await bridge.command('echo', 'sound', BELL);
-  assert.equal(sent.length, 1);
+  assert.equal(sent().length, 1);
   assert.equal(command()?.status, 'unverifiable');
 });
 
 test('gli altri servizi non aspettano la coda di Amazon', async () => {
-  const { bridge, sent } = await house();
+  const { bridge, sent, others } = await house();
   const sounds = await press(bridge, [BELL, HORN]);
   await bridge.command('robot', 'locate', {});
-  assert.equal(sent[1].call.service, 'vacuum.locate');
+  assert.deepEqual(others, ['vacuum.locate']);
+  assert.equal(sent().length, 1);
   await Promise.all(sounds);
 });
