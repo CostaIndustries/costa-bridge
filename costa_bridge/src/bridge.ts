@@ -1,10 +1,12 @@
 // Il servizio: tiene l'ultima lettura di Home Assistant, esegue i comandi, campiona lo storico.
 import { isDeepStrictEqual } from 'node:util';
-import { slotAt, SLOTS, weatherGroup } from './ambient.ts';
+import { slotNow, SLOTS, weatherGroup } from './ambient.ts';
 import { commandJob } from './commands.ts';
 import { buildDevices, type BridgeDevice, type HaEntity, type HaState } from './devices.ts';
+import { measures, states as stateValues, inItalian } from './features.ts';
 import { createSender, type Confirmed, type Job, type ServiceCall, type Timing } from './sender.ts';
 import { smartLightJobs } from './smart-light.ts';
+import type { Feature } from './contract.ts';
 import type { Store } from './store.ts';
 import type { Trace } from './trace.ts';
 
@@ -13,6 +15,7 @@ export interface HomeAssistant {
   entities(): Promise<HaEntity[]>;
   call(call: ServiceCall): Promise<void>;
   image(entity: string): Promise<string>;
+  query(call: ServiceCall): Promise<Record<string, unknown>>;
 }
 
 // Azioni che sospendono o riattivano la Tonalità intelligente sulla lampada.
@@ -34,8 +37,23 @@ export class CommandError extends Error {
 
 // Il sito aspetta al massimo 18 s: oltre questo tempo si risponde e il lavoro prosegue da solo.
 const REPLY_MS = 15_000;
+const SLOW_REPLY_MS = 1500;
 // Un esito più vecchio non interessa più a chi apre la pagina.
 const KEEP_COMMAND_MS = 600_000;
+
+interface ForecastDay {
+  datetime: string;
+  condition: string;
+  temperature?: number;
+  templow?: number;
+  precipitation?: number;
+}
+
+interface ListItem {
+  uid?: string;
+  summary: string;
+  status: string;
+}
 
 /** L'ultimo comando dato da una persona: la pagina lo ritrova anche dopo una ricarica. */
 interface LastCommand {
@@ -53,15 +71,54 @@ export function createBridge(
     replyMs = REPLY_MS,
     keepCommandMs = KEEP_COMMAND_MS,
     trace = () => {},
+    drops = () => new Map(),
     ...timing
-  }: Partial<Timing> & { replyMs?: number; keepCommandMs?: number; trace?: Trace } = {}
+  }: Partial<Timing> & {
+    replyMs?: number;
+    keepCommandMs?: number;
+    trace?: Trace;
+    /** Cadute Bluetooth da un certo istante, per indirizzo. */
+    drops?: (since: number) => Map<string, number>;
+  } = {}
 ) {
   let devices = new Map<string, BridgeDevice>();
   let weather: string | null = null;
+  let weatherId: string | null = null;
+  let sun: string | null = null;
   let readAt: string | null = null;
+  let bluetoothDrops = new Map<string, number>();
+  const noted = store.lastEvents();
   const applied = new Map<string, string>();
   const scenes = new Map<string, string>();
   const commands = new Map<string, LastCommand>();
+
+  /** Le lampade Bluetooth si riconoscono dalla fine dell'indirizzo, che è nel nome dell'entità. */
+  function dropsOf(device: BridgeDevice): Feature[] {
+    const tail = /_([0-9a-f]{4})$/.exec(device.entities.main)?.[1];
+    const found = [...bluetoothDrops].find(
+      ([address]) => tail && address.replaceAll(':', '').toLowerCase().endsWith(tail)
+    );
+    if (!found) return [];
+    return [
+      {
+        id: 'bluetooth_drops',
+        label: 'Cadute del collegamento nelle ultime 24 ore',
+        group: 'health',
+        type: 'reading',
+        value: found[1],
+      },
+    ];
+  }
+
+  /** Annota gli stati cambiati dall'ultima lettura. */
+  function note(device: BridgeDevice) {
+    for (const [metric, value] of stateValues(device.state.values, device.features)) {
+      const key = `${device.id} ${metric}`;
+      if (noted.get(key) === value) continue;
+      noted.set(key, value);
+      store.addEvent(device.id, metric, value);
+    }
+  }
 
   /** Durate e non orari: l'orologio di chi legge può essere diverso. */
   function lastCommand(id: string) {
@@ -77,10 +134,15 @@ export function createBridge(
 
   async function refresh() {
     const [entities, states] = await Promise.all([ha.entities(), ha.states()]);
-    weather = states.find(state => state.entity_id.startsWith('weather.'))?.state ?? null;
+    const outside = states.find(state => state.entity_id.startsWith('weather.'));
+    weather = outside?.state ?? null;
+    weatherId = outside?.entity_id ?? null;
     const before = devices;
     devices = new Map(buildDevices(entities, states).map(device => [device.id, device]));
+    sun = states.find(state => state.entity_id === 'sun.sun')?.state ?? null;
     for (const device of devices.values()) {
+      device.features.push(...dropsOf(device));
+      note(device);
       if (device.kind !== 'light') continue;
       const seen = { light: device.light, ...device.state };
       const old = before.get(device.id);
@@ -109,7 +171,7 @@ export function createBridge(
       return {
         weather,
         devices: [...devices.values()].map(
-          ({ entities: _, assumed: _a, light: _l, state, ...device }) => {
+          ({ entities: _, assumed: _a, light: _l, calibration: _c, state, ...device }) => {
             const scene = scenes.get(device.id);
             return {
               ...device,
@@ -130,6 +192,42 @@ export function createBridge(
       const entity = devices.get(id)?.entities.map;
       if (!entity) throw new CommandError(404, 'Mappa non disponibile');
       return { image: await ha.image(entity) };
+    },
+
+    /** Liste di Alexa, lette al momento: nel ciclo dei 2 secondi sarebbero troppe richieste. */
+    /** Previsioni dei prossimi giorni, lette al momento. */
+    async forecast() {
+      if (!weatherId) return { days: [] };
+      const found = await ha.query({
+        service: 'weather.get_forecasts',
+        data: { entity_id: weatherId, type: 'daily' },
+      });
+      const { forecast = [] } = (found[weatherId] ?? {}) as { forecast?: ForecastDay[] };
+      return {
+        days: forecast.map(day => ({
+          ts: day.datetime,
+          text: inItalian(day.condition),
+          high: day.temperature ?? null,
+          low: day.templow ?? null,
+          rain: day.precipitation ?? null,
+        })),
+      };
+    },
+
+    async lists() {
+      const ids = [...devices.values()].flatMap(device => device.entities.lists ?? []);
+      if (!ids.length) return { lists: [] };
+      const found = await ha.query({ service: 'todo.get_items', data: { entity_id: ids } });
+      return {
+        lists: ids.map(id => ({
+          id,
+          items: ((found[id] as { items?: ListItem[] })?.items ?? []).map(item => ({
+            id: item.uid ?? item.summary,
+            text: item.summary,
+            done: item.status === 'completed',
+          })),
+        })),
+      };
     },
 
     async command(id: unknown, action: unknown, params: unknown) {
@@ -172,9 +270,11 @@ export function createBridge(
         }
         return { confirmed, pending: false };
       });
+      // Chi conferma dopo minuti non fa aspettare la pagina: l'esito lo legge poi.
+      const wait = job.slowMs ? Math.min(SLOW_REPLY_MS, replyMs) : replyMs;
       let timer: NodeJS.Timeout | undefined;
       const late = new Promise<{ confirmed: false; pending: boolean }>(resolve => {
-        timer = setTimeout(() => resolve({ confirmed: false, pending: true }), replyMs);
+        timer = setTimeout(() => resolve({ confirmed: false, pending: true }), wait);
       });
       const result = await Promise.race([outcome, late]);
       clearTimeout(timer);
@@ -184,7 +284,7 @@ export function createBridge(
 
     /** Accenderla vuol dire affidarle tutte le luci, anche quelle regolate a mano prima. */
     setSmart(on: boolean) {
-      store.setSmart(on);
+      store.setFlag('smart', on);
       if (!on) return;
       store.clearManual();
       applied.clear();
@@ -192,9 +292,11 @@ export function createBridge(
     },
 
     ambient(hour = new Date().getHours()) {
+      const sunset = store.flag('sunset');
       return {
-        enabled: store.smart(),
-        current: { slot: slotAt(hour), weather: weatherGroup(weather) },
+        enabled: store.flag('smart'),
+        sunset,
+        current: { slot: slotNow(hour, sun, sunset), weather: weatherGroup(weather) },
         slots: SLOTS,
         presets: store.presets(),
       };
@@ -204,9 +306,9 @@ export function createBridge(
     smartLight(hour = new Date().getHours()) {
       const jobs = smartLightJobs(
         {
-          enabled: store.smart(),
+          enabled: store.flag('smart'),
           weather,
-          hour,
+          slot: slotNow(hour, sun, store.flag('sunset')),
           presets: store.presets(),
           lamps: [...devices.values()].filter(
             device => device.kind === 'light' && !sender.busy(device.id)
@@ -221,11 +323,13 @@ export function createBridge(
       });
     },
 
-    sample() {
+    /** `hourly`: usura e diagnostica, che cambiano lentamente. */
+    sample(hourly = false) {
+      if (hourly) bluetoothDrops = drops(Date.now() - 24 * 3_600_000);
       for (const device of devices.values()) {
         if (!device.state.online) continue;
-        for (const [metric, value] of Object.entries(device.state.values)) {
-          if (typeof value === 'number') store.addReading(device.id, metric, value);
+        for (const [metric, value] of measures(device.state.values, device.features, hourly)) {
+          store.addReading(device.id, metric, value);
         }
       }
     },

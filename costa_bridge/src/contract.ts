@@ -1,8 +1,41 @@
 // Forme dell'API v1 (vedi README): il sito conosce solo queste.
 export type DeviceKind =
-  'light' | 'thermostat' | 'air' | 'speaker' | 'tv' | 'console' | 'vacuum' | 'generic';
+  | 'light'
+  | 'thermostat'
+  | 'air'
+  | 'speaker'
+  | 'tv'
+  | 'console'
+  | 'vacuum'
+  | 'generic'
+  // Riuniscono ciò che in Home Assistant non è un apparecchio: account Alexa, meteo, sistema.
+  | 'assistant'
+  | 'weather'
+  | 'system';
 
 export type Values = Record<string, string | number | boolean | null>;
+
+/** Dove la pagina mette la funzione: dati, impostazioni, stanze, manutenzione, diagnostica. */
+export type FeatureGroup = 'data' | 'settings' | 'rooms' | 'care' | 'health';
+
+export interface Feature {
+  id: string;
+  label: string;
+  group: FeatureGroup;
+  type: 'reading' | 'switch' | 'select' | 'number' | 'button';
+  value: string | number | boolean | null;
+  /** Il valore in italiano, se è una parola del dispositivo. */
+  text?: string;
+  unit?: string;
+  /** Il valore è una data. */
+  time?: true;
+  options?: [string, string][];
+  min?: number;
+  max?: number;
+  step?: number;
+  /** Da confermare prima dell'invio. */
+  confirm?: true;
+}
 
 export interface AmbientPreset {
   slot: string;

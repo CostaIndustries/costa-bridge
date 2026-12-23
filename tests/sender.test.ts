@@ -68,6 +68,7 @@ function house({ fault = (() => undefined) as Fault, assumed = false, options = 
       if (data.brightness_pct) declared.brightness = Number(data.brightness_pct) * 2.55;
     },
     image: async () => '',
+    query: async () => ({}),
   };
   const store = openStore(':memory:');
   const bridge = createBridge(ha, store, {
@@ -178,7 +179,7 @@ test('se la lampada è lenta risponde comunque, e il lavoro prosegue', async () 
 test('la tonalità intelligente non tocca una lampada con un comando in corso', async () => {
   const h = house();
   await h.bridge.refresh();
-  h.store.setSmart(true);
+  h.store.setFlag('smart', true);
   const sent = h.send('turn_on');
   assert.equal(h.bridge.smartLight(9).length, 0);
   await sent;
@@ -189,7 +190,7 @@ test('la tonalità intelligente non tocca una lampada con un comando in corso', 
 test('spenta da altri durante la tonalità intelligente: non si riaccende', async () => {
   const h = house();
   await h.bridge.refresh();
-  h.store.setSmart(true);
+  h.store.setFlag('smart', true);
   const jobs = h.bridge.smartLight(9);
   await sleep(GAP / 2);
   h.declared.on = false;
@@ -240,4 +241,43 @@ test('la tonalità intelligente non passa per un comando dell’utente', async (
   await Promise.all(h.bridge.smartLight(12));
   assert.ok(h.log.length > 0);
   assert.equal(h.bridge.snapshot().devices[0].command, undefined);
+});
+
+test('termostato: un solo invio, conferma quando Netatmo aggiorna, vale l’ultimo comando', async () => {
+  const attributes = { temperature: 20, min_temp: 7, max_temp: 30, preset_mode: 'schedule' };
+  const sent: ServiceCall[] = [];
+  const bridge = createBridge(
+    {
+      entities: async () => [
+        {
+          entity_id: 'climate.a',
+          device: 'term',
+          area: 'Cucina',
+          name: 'Cucina',
+          model: null,
+          manufacturer: null,
+          firmware: null,
+        },
+      ],
+      states: async () => [{ entity_id: 'climate.a', state: 'auto', attributes }],
+      call: async call => void sent.push(call),
+      image: async () => '',
+      query: async () => ({}),
+    },
+    openStore(':memory:'),
+    { pollMs: 2, slowPollMs: 5, verifyMs: 10, retryMs: [1, 1, 1], replyMs: 20 }
+  );
+  await bridge.refresh();
+  assert.equal(bridge.snapshot().devices[0].name, 'Termostato Cucina');
+  assert.equal((await bridge.command('term', 'set_setpoint', { value: 21 })).pending, true);
+  await bridge.command('term', 'set_setpoint', { value: 21.5 });
+  await sleep(60);
+  assert.deepEqual(
+    sent.map(({ data }) => data.temperature),
+    [21, 21.5]
+  );
+  assert.equal(bridge.snapshot().devices[0].command?.status, 'applying');
+  attributes.temperature = 21.5;
+  await sleep(30);
+  assert.equal(bridge.snapshot().devices[0].command?.status, 'confirmed');
 });

@@ -57,6 +57,18 @@ export const slotAt = (hour: number): string =>
   SLOTS.find(({ from, to }) => (from < to ? hour >= from && hour < to : hour >= from || hour < to))!
     .id;
 
+/**
+ * Con «segui il tramonto» la sera comincia quando il sole scende davvero: prima delle 19 d'inverno,
+ * dopo d'estate. Mattina, giornata e notte restano a orario.
+ */
+export function slotNow(hour: number, sun: string | null, followSunset: boolean): string {
+  const slot = slotAt(hour);
+  if (!followSunset || !sun) return slot;
+  if (slot === 'pomeriggio' && sun === 'below_horizon') return 'sera';
+  if (slot === 'sera' && sun === 'above_horizon') return 'pomeriggio';
+  return slot;
+}
+
 export function parsePreset(input: Record<string, unknown>): AmbientPreset | null {
   const { slot, weather, kelvin, brightness } = input as unknown as AmbientPreset;
   const inRange = (n: number, min: number, max: number) =>

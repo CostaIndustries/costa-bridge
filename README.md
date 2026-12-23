@@ -12,18 +12,37 @@ Ogni richiesta porta `Authorization: Bearer <api_key>`. Errori: `{ "error": "...
 | Richiesta | Risposta |
 |---|---|
 | `GET /v1/health` | `{ version }` |
-| `GET /v1/devices` | `{ weather, devices: [{ id, name, room, kind, info, manual, command, state: { values, online, read_at } }] }` |
+| `GET /v1/devices` | `{ weather, devices: [{ id, name, room, kind, info, features, unhandled, manual, command, state: { values, online, read_at } }] }` |
 | `POST /v1/commands` `{ device, action, params }` | `{ ok, confirmed, pending, ms, values }` (`confirmed`: `null` se il dispositivo non riporta l'esito; `pending`: dopo 15 s si risponde ma il lavoro prosegue); 400 non ammesso, 404 sconosciuto, 502 non eseguito |
 | `GET /v1/map?device` | `{ image }` (data URL della mappa del robot); 404 se non c'è |
 | `GET /v1/history?device&metric&range=24h\|7d\|30d\|1y` | `{ points: [{ ts, min, avg, max }] }` |
-| `GET /v1/ambient` | `{ enabled, current: { slot, weather }, slots: [{ id, from, to }], presets }` |
-| `PUT /v1/ambient` `{ enabled }` oppure `{ slot, weather, kelvin, brightness }` | `{ ok }` |
+| `GET /v1/lists` | `{ lists: [{ id, items: [{ id, text, done }] }] }`: liste di Alexa, lette al momento |
+| `GET /v1/forecast` | `{ days: [{ ts, text, high, low, rain }] }`: previsioni, lette al momento |
+| `GET /v1/events?device` | `{ events: [{ metric, value, ts }] }`: ultimi cambiamenti di stato, conservati un anno |
+| `GET /v1/ambient` | `{ enabled, sunset, current: { slot, weather }, slots: [{ id, from, to }], presets }` |
+| `PUT /v1/ambient` `{ enabled }`, `{ sunset }` oppure `{ slot, weather, kelvin, brightness }` | `{ ok }` |
 
-Azioni ammesse (`src/catalog.ts`): luce `turn_on`, `turn_off`, `set_brightness {value}`, `set_tone {value}` (kelvin),
-`apply_scene {scene, color, brightness}`, `set_auto`; termostato `set_setpoint {value}`,
-`set_mode {mode}`; altoparlante `announce {message}`, `set_volume {value}`, `media {command}`,
-`do_not_disturb {on}`; TV `turn_on`, `turn_off`, `set_volume`, `set_source {source}`; console
-`turn_on`, `turn_off`; aspirapolvere `start`, `pause`, `return_to_base`, `clean_rooms {rooms: "1,3"}`.
+Azioni ammesse (`src/catalog.ts`):
+
+- luce: `turn_on`, `turn_off`, `set_brightness {value}`, `set_tone {value}` (kelvin),
+  `apply_scene {scene, color, brightness}`, `set_auto`;
+- termostato: `set_setpoint {value, minutes?}` (nei limiti del dispositivo), `set_preset {preset, minutes?}`;
+- altoparlante: `announce`, `speak` e `ask` `{message}`, `info {info}`, `sound {sound}`,
+  `set_volume {value}`, `mute {on}`, `media {command}`, `do_not_disturb {on}`;
+- TV: `turn_on` (solo se la dichiara), `turn_off`, `set_volume {value}`, `volume_step {direction}`,
+  `mute {on}`, `media {command}`, `set_source {source}`, `key {key}`;
+- console: `turn_on`, `turn_off`;
+- aspirapolvere: `start`, `pause`, `stop`, `return_to_base`, `locate`, `clean_rooms {rooms: "1,3"}`,
+  `clean_spot {x, y}` e `clean_zone {x0, y0, x1, y1}` in pixel della mappa;
+- Alexa: `list_add {list, item}`, `list_done {list, item, on}`, `list_remove {list, item}`;
+- tutti: `set_feature {feature, value}`.
+
+### Funzioni
+
+`features` (`src/features.ts`) descrive ogni altra lettura o comando del dispositivo: `{ id, label,
+group, type, value, text?, unit?, time?, options?, min?, max?, step?, confirm? }`. La pagina le disegna
+senza conoscerle: un dispositivo nuovo non richiede modifiche al sito. Un'entità di tipo ignoto finisce
+in `unhandled`: nulla si perde in silenzio.
 
 `command` è l'ultimo comando ricevuto dall'API: `{ action, params, status, ms, values }`, con `status`
 `applying`, `confirmed`, `failed` o `unverifiable`. Manca se non ce n'è uno, dopo 10 minuti dalla fine e
@@ -35,7 +54,8 @@ Un cambiamento incompatibile richiede `/v2`.
 
 Ogni comando, manuale o automatico, passa da `src/sender.ts` (un test lo impone): un solo invio in
 volo per lampada, 3 s fra un invio e l'altro, verifica con due letture concordi, fino a 3 nuovi
-tentativi entro 2 minuti. Un comando più nuovo si unisce a quello in corso. Annunci e altri comandi non
+tentativi entro 2 minuti. Il termostato riporta i cambiamenti dopo minuti (Netatmo): un solo invio,
+risposta `pending` dopo 1,5 s e fino a 10 minuti di attesa della conferma. Un comando più nuovo si unisce a quello in corso. Annunci e altri comandi non
 ripetibili partono una volta sola. Le lampade (`src/lamp.ts`) ricevono intensità e colore separati:
 insieme, la Govee H600C può tenere il colore vecchio dichiarando il nuovo.
 Se la lampada dichiara il falso, la verifica non può accorgersene.
