@@ -48,6 +48,7 @@ function house({ fault = (() => undefined) as Fault, assumed = false, options = 
         { entity_id: 'weather.casa', state: 'sunny', attributes: {} },
       ];
     },
+    update: async () => {},
     call: async (call: ServiceCall) => {
       const { data, service } = call;
       const result = fault(call, log.length);
@@ -260,6 +261,7 @@ test('termostato: un solo invio, conferma quando Netatmo aggiorna, vale l’ulti
         },
       ],
       states: async () => [{ entity_id: 'climate.a', state: 'auto', attributes }],
+      update: async () => {},
       call: async call => void sent.push(call),
       image: async () => '',
       query: async () => ({}),

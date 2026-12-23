@@ -41,6 +41,19 @@ const point =
     keys.every(key => Number.isFinite(params[key]) && Math.abs(Number(params[key])) < 10_000)
       ? Object.fromEntries(keys.map(key => [key, Number(params[key])]))
       : null;
+/** Che cosa suonare e dove. Il titolo serve quando la richiesta passa da Alexa. */
+const play: Check = params => {
+  const { uri, title } = params;
+  const valid =
+    uri === undefined ||
+    (typeof uri === 'string' &&
+      /^spotify:(playlist|album|artist|track):[A-Za-z0-9]{22}$/.test(uri));
+  return both(
+    text('target', 60)(params),
+    valid ? (uri ? { uri: uri as string } : {}) : null,
+    title === undefined ? {} : text('title', 120)(params)
+  );
+};
 const media = oneOf('command', ['play', 'pause', 'stop', 'next', 'previous']);
 
 // Sottoinsieme dei suoni e delle domande che l'integrazione Alexa accetta.
@@ -144,6 +157,11 @@ export const COMMANDS: Record<DeviceKind, Record<string, Check>> = {
     // Identificativi delle stanze sulla mappa del robot, separati da virgola.
     clean_rooms: ({ rooms }) =>
       typeof rooms === 'string' && /^\d{1,3}(,\d{1,3}){0,15}$/.test(rooms) ? { rooms } : null,
+  },
+  music: {
+    play,
+    media: oneOf('command', ['play', 'pause', 'next', 'previous']),
+    set_volume: range(0, 100),
   },
   generic: {},
   assistant: {

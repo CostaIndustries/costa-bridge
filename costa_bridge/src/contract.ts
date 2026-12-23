@@ -7,6 +7,8 @@ export type DeviceKind =
   | 'tv'
   | 'console'
   | 'vacuum'
+  // Spotify: non è un apparecchio, sta fuori dall'elenco dei dispositivi (`GET /v1/music`).
+  | 'music'
   | 'generic'
   // Riuniscono ciò che in Home Assistant non è un apparecchio: account Alexa, meteo, sistema.
   | 'assistant'
