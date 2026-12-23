@@ -108,6 +108,7 @@ function house({
       }
       readNow();
     },
+    failures: async () => [],
     image: async () => '',
     query: async (): Promise<Record<string, unknown>> => ({
       'media_player.spotify_x': {
@@ -123,6 +124,9 @@ function house({
     musicReadMs: 0,
     musicVerifyMs: 150,
     settleMs: 15,
+    amazonGapMs: 1,
+    amazonJoinMs: 0,
+    amazonCheckMs: 5,
     ...options,
   });
   const names = () => calls.map(({ service }) => service.split('.')[1]);

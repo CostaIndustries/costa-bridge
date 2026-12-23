@@ -122,6 +122,9 @@ export function commandJob(
     reached: reached && (({ state }) => reached(state.values)),
     repeatable,
     careful: false,
+    ...(device.kind === 'speaker' &&
+      !repeatable &&
+      action !== 'media' && { same: `${device.id}:${action}:${JSON.stringify(clean)}` }),
     ...(thermostat && { slowMs: THERMOSTAT_MS }),
   };
 }
