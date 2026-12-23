@@ -42,7 +42,13 @@ const point =
       ? Object.fromEntries(keys.map(key => [key, Number(params[key])]))
       : null;
 /** Che cosa suonare e dove: a voce, quindi per nome. */
-const play: Check = params => both(text('target', 60)(params), text('title', 120)(params));
+const play: Check = params =>
+  both(
+    text('target', 60)(params),
+    text('title', 120)(params),
+    // Il titolo per intero, se si è scelta una playlist: serve a verificare quale è partita.
+    params.playlist === undefined ? {} : text('playlist', 300)(params)
+  );
 const media = oneOf('command', ['play', 'pause', 'stop', 'next', 'previous']);
 
 // Sottoinsieme dei suoni e delle domande che l'integrazione Alexa accetta.

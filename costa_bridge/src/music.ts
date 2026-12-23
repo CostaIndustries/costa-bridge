@@ -160,6 +160,16 @@ export function musicJob(
   };
 }
 
+/** Alexa cerca per nome e può sbagliare playlist: si dice solo se il nome di quella partita si sa. */
+export function wrongPlaylist(
+  { state }: BridgeDevice,
+  { playlist }: Record<string, unknown>
+): string | undefined {
+  const started = state.values.playlist;
+  if (typeof playlist !== 'string' || !started || started === playlist.trim()) return undefined;
+  return `È partita un’altra playlist: ${started}`;
+}
+
 /** Perché un comando non è riuscito, da ciò che si legge dopo. */
 export function musicFailure(
   music: BridgeDevice,
