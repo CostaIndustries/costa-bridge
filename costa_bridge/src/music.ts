@@ -74,7 +74,6 @@ function playPlan(
     ? speakers.find(item => !isGroup(item) && item.state.online)
     : speaker;
   if (!voice) throw new Error('nessun Echo collegato');
-  const where = isGroup(speaker) ? ` su ${target}` : '';
   const there = (now: BridgeDevice) => now.state.values.source === target && playing(now);
   const fresh = restarted(music);
   // Una volta visto l'avvio basta che la musica resti lì: alla lettura dopo il brano è già avanti.
@@ -83,7 +82,11 @@ function playPlan(
     steps: [
       {
         service: 'alexa_devices.send_text_command',
-        data: { device_id: voice.id, text_command: `riproduci ${title} da Spotify${where}` },
+        // Il posto si dice sempre: senza, un Echo che sta suonando in un gruppo riparte su tutto il gruppo.
+        data: {
+          device_id: voice.id,
+          text_command: `riproduci ${title} da Spotify su ${target}`,
+        },
       },
     ],
     // Che cosa ha capito Alexa non si sa: si verifica che qualcosa sia partito, e dove.
