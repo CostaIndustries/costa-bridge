@@ -1,5 +1,14 @@
 // L'unico punto da cui parte un comando verso un dispositivo. Per ogni comando: un solo invio in
-// volo, pause fra un invio e l'altro, verifica rileggendo lo stato, nuovi tentativi.
+// volo, pause fra un invio e l'altro, verifica rileggendo lo stato, nuovi tentativi. I limiti di un
+// servizio intero (Amazon) stanno in `channels.ts`.
+import {
+  AMAZON_TIMING,
+  amazonChannel,
+  usesAmazon,
+  type AmazonTiming,
+  type HaFailure,
+  type Request,
+} from './channels.ts';
 import type { BridgeDevice } from './devices.ts';
 import type { Trace } from './trace.ts';
 
@@ -37,13 +46,17 @@ export interface Job {
   maxRetries?: number;
   /** Il comando non serve più (es. luce spenta da altri): si smette senza insistere. */
   obsolete?(device: BridgeDevice): boolean;
+  /** Due comandi uguali in attesa di partire valgono uno: chi ripreme non lo vuole due volte. */
+  same?: string;
+  /** Il servizio ha rifiutato il comando anche al secondo invio. */
+  onRefused?(): void;
   /** Unisce questo comando a quello precedente della stessa corsia, non ancora concluso. */
   merge?(previous: Job): Job;
 }
 
 export type Confirmed = boolean | null;
 
-export interface Timing {
+export interface Timing extends AmazonTiming {
   /** Pausa fra due invii alla stessa lampada. Misurato: sotto 0,1 s perde il colore, da 1,9 s no. */
   gapMs: number;
   /** Tra una lettura e l'altra durante la verifica. */
@@ -63,6 +76,7 @@ export interface Timing {
 }
 
 export const TIMING: Timing = {
+  ...AMAZON_TIMING,
   gapMs: 3000,
   pollMs: 500,
   carefulPollMs: 2000,
@@ -80,6 +94,10 @@ interface Entry {
   version: number;
   wake: () => void;
   outcome: Promise<Confirmed>;
+  /** Aspetta il turno del suo servizio. */
+  queued: boolean;
+  /** L'ultima richiesta ad Amazon di questo comando. */
+  request?: Request;
 }
 
 interface Options {
@@ -88,16 +106,20 @@ interface Options {
   known(device: string): BridgeDevice | undefined;
   /** Stato appena riletto da Home Assistant. */
   read(device: string): Promise<BridgeDevice | undefined>;
+  /** Errori recenti di Home Assistant: è l'unico posto dove si leggono i rifiuti di Amazon. */
+  failures(): Promise<HaFailure[]>;
   timing?: Partial<Timing>;
   /** Annota ogni passo: comando, invii, letture, esito. */
   trace?: Trace;
 }
 
-export function createSender({ call, known, read, timing, trace = () => {} }: Options) {
+export function createSender({ call, known, read, failures, timing, trace = () => {} }: Options) {
   const time = { ...TIMING, ...timing };
   const active = new Map<string, Entry>();
   const lastSent = new Map<string, number>();
   const queues = new Map<string, Promise<unknown>>();
+  const waiting = new Set<Entry>();
+  const amazon = amazonChannel(failures, time, (kind, data) => trace('amazon', kind, data));
 
   const obsolete = ({ device, obsolete }: Job) => {
     const current = known(device);
@@ -122,9 +144,24 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
       };
     });
 
+  /** Aspetta il turno verso il servizio. `false` se intanto è arrivato un comando più nuovo. */
+  async function admitted(entry: Entry, step: ServiceCall, fresh: () => boolean): Promise<boolean> {
+    if (!usesAmazon(step, known(entry.job.device))) return true;
+    const since = Date.now();
+    entry.queued = true;
+    const request = await amazon(entry, fresh);
+    entry.queued = false;
+    if (!request) return false;
+    const waited = Date.now() - since;
+    if (waited >= time.amazonJoinMs) trace(entry.job.device, 'queued', { ms: waited });
+    entry.request = request;
+    return true;
+  }
+
   /** Invia i passi in ordine. `false` se uno fallisce: i successivi non partono. */
   async function transmit(entry: Entry, fresh: () => boolean): Promise<boolean> {
     const { job } = entry;
+    entry.request = undefined;
     for (const step of job.steps) {
       if (job.careful) {
         // La pausa vale anche fra due comandi diversi, quindi un comando nuovo non la accorcia.
@@ -133,6 +170,8 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
         if (!fresh()) return false;
       }
       if (obsolete(job)) return false;
+      if (!(await admitted(entry, step, fresh))) return false;
+      waiting.delete(entry);
       const sentAt = Date.now();
       trace(job.device, 'sent', { ...step });
       try {
@@ -230,12 +269,14 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
     let version = -1;
     let attempt = 0;
     let started = 0;
+    let resent = false;
     const fresh = () => version === entry.version;
     for (;;) {
       if (!fresh()) {
         version = entry.version;
         attempt = 0;
         started = Date.now();
+        resent = false;
       }
       const ready = await prepare(entry);
       if (!fresh()) continue;
@@ -245,6 +286,18 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
       const confirmed = sent && (await verify(entry, fresh));
       if (!fresh()) continue;
       if (obsolete(entry.job)) return null;
+      // Un comando rifiutato non è mai stato eseguito: si può rimandare anche un annuncio.
+      if (sent && confirmed !== true && (await entry.request?.refused)) {
+        if (!fresh()) continue;
+        if (resent) {
+          entry.job.onRefused?.();
+          return false;
+        }
+        resent = true;
+        trace(entry.job.device, 'retry', { refused: true });
+        continue;
+      }
+      if (!fresh()) continue;
       const wait = attempt < (entry.job.maxRetries ?? Infinity) ? time.retryMs[attempt] : undefined;
       attempt++;
       if (
@@ -273,15 +326,37 @@ export function createSender({ call, known, read, timing, trace = () => {} }: Op
         current.wake();
         return current.outcome;
       }
-      const entry: Entry = { job, version: 0, wake: () => {}, outcome: Promise.resolve(null) };
+      const twin = [...waiting].find(entry => job.same && entry.job.same === job.same);
+      if (twin) {
+        // Anche chi ha ripremuto deve sapere del rifiuto.
+        const { onRefused } = twin.job;
+        twin.job.onRefused = () => {
+          onRefused?.();
+          job.onRefused?.();
+        };
+        return twin.outcome;
+      }
+      const entry: Entry = {
+        job,
+        version: 0,
+        wake: () => {},
+        outcome: Promise.resolve(null),
+        queued: false,
+      };
+      waiting.add(entry);
       if (job.lane !== null) active.set(job.lane, entry);
       entry.outcome = inTurn(entry).then(confirmed => {
+        waiting.delete(entry);
         if (job.lane !== null) active.delete(job.lane);
         trace(job.device, 'outcome', { confirmed, ms: Date.now() - started });
         return confirmed;
       });
       return entry.outcome;
     },
+
+    /** Un comando del dispositivo aspetta il turno del suo servizio. */
+    queued: (device: string) =>
+      [...waiting].some(entry => entry.queued && entry.job.device === device),
 
     /** Una lampada con un comando in corso non va toccata dagli automatismi. */
     busy: (lane: string) => active.has(lane),

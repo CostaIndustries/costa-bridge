@@ -19,6 +19,7 @@ test('ogni passo di un comando finisce nella traccia', async () => {
     },
     known: () => undefined,
     read: async () => undefined,
+    failures: async () => [],
     timing: { retryMs: [1] },
     trace: trace.record,
   });

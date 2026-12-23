@@ -49,7 +49,7 @@ senza conoscerle: un dispositivo nuovo non richiede modifiche al sito. Un'entit�
 in `unhandled`: nulla si perde in silenzio.
 
 `command` è l'ultimo comando ricevuto dall'API: `{ action, params, status, ms, values }`, con `status`
-`applying`, `confirmed`, `failed` o `unverifiable`. Manca se non ce n'è uno, dopo 10 minuti dalla fine e
+`applying`, `confirmed`, `failed` o `unverifiable`. `queued: true` se aspetta ancora il suo turno. Manca se non ce n'è uno, dopo 10 minuti dalla fine e
 dopo un riavvio. Per la musica, `reason` dice perché non è riuscito. Quelli della Tonalità intelligente non compaiono.
 
 Un cambiamento incompatibile richiede `/v2`.
@@ -63,6 +63,21 @@ risposta `pending` dopo 1,5 s e fino a 10 minuti di attesa della conferma. Un co
 ripetibili partono una volta sola. Le lampade (`src/lamp.ts`) ricevono intensità e colore separati:
 insieme, la Govee H600C può tenere il colore vecchio dichiarando il nuovo.
 Se la lampada dichiara il falso, la verifica non può accorgersene.
+
+### Alexa e i rifiuti di Amazon
+
+Suoni, frasi, annunci, domande, volume degli Echo e avvio della musica arrivano ad Amazon dalla stessa
+porta, che rifiuta le richieste ravvicinate (HTTP 429). `src/channels.ts` li mette in fila: 4 s fra una
+richiesta e l'altra, il doppio dopo ogni rifiuto (fino a 16 s), di nuovo 4 dopo un minuto senza rifiuti.
+Il limite non è dichiarato: i 4 s sono una stima da correggere con la traccia (`queued`, `refused`). Lo
+stesso suono o la stessa frase, ripremuti mentre aspettano, partono una volta sola. Gli altri servizi non
+aspettano questa fila.
+
+Home Assistant risponde «ok» prima di scrivere ad Amazon: il rifiuto compare solo nel suo registro degli
+errori (`system_log/list`), dopo circa 7,5 s, e si attribuisce al comando in base all'ora. Un comando
+rifiutato si rimanda una volta; al secondo rifiuto è `failed` con il motivo. Se il registro non si legge
+l'esito resta `unverifiable`. Dipende dal testo di quell'errore: se l'integrazione lo cambia, i rifiuti
+non si vedono più. I comandi dati a voce o dall'app Alexa non passano di qui.
 
 ## Musica
 

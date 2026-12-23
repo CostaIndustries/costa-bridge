@@ -1,6 +1,7 @@
 // Il servizio: tiene l'ultima lettura di Home Assistant, esegue i comandi, campiona lo storico.
 import { isDeepStrictEqual } from 'node:util';
 import { slotNow, SLOTS, weatherGroup } from './ambient.ts';
+import type { HaFailure } from './channels.ts';
 import { commandJob } from './commands.ts';
 import { buildDevices, type BridgeDevice, type HaEntity, type HaState } from './devices.ts';
 import { measures, states as stateValues, inItalian } from './features.ts';
@@ -19,6 +20,8 @@ export interface HomeAssistant {
   update(entity: string): Promise<void>;
   image(entity: string): Promise<string>;
   query(call: ServiceCall): Promise<Record<string, unknown>>;
+  /** Errori e avvisi recenti, dal registro di Home Assistant. */
+  failures(): Promise<HaFailure[]>;
 }
 
 // Azioni che sospendono o riattivano la Tonalità intelligente sulla lampada.
@@ -41,6 +44,7 @@ export class CommandError extends Error {
 // Il sito aspetta al massimo 18 s: oltre questo tempo si risponde e il lavoro prosegue da solo.
 const REPLY_MS = 15_000;
 const SLOW_REPLY_MS = 1500;
+const REFUSED = 'Amazon rifiuta per troppe richieste: riprova tra un minuto';
 // Un esito più vecchio non interessa più a chi apre la pagina.
 const KEEP_COMMAND_MS = 600_000;
 // Home Assistant rilegge Spotify ogni 30 s: durante un comando lo si chiede, ma non a ogni lettura.
@@ -87,6 +91,8 @@ interface CommandReport {
   params: unknown;
   status: 'applying' | 'confirmed' | 'failed' | 'unverifiable';
   ms: number;
+  /** In corso, ma non ancora partito: aspetta il turno del suo servizio. */
+  queued?: true;
   values?: BridgeDevice['state']['values'];
   reason?: string;
 }
@@ -159,7 +165,10 @@ export function createBridge(
     const last = commands.get(id);
     if (!last) return undefined;
     const { action, params, startedAt, end } = last;
-    if (!end) return { action, params, status: 'applying', ms: Date.now() - startedAt };
+    if (!end) {
+      const queued = sender.queued(id) && { queued: true as const };
+      return { action, params, status: 'applying', ms: Date.now() - startedAt, ...queued };
+    }
     if (Date.now() - end.at > keepCommandMs) return undefined;
     const { confirmed, at, values, reason } = end;
     const status = confirmed === null ? 'unverifiable' : confirmed ? 'confirmed' : 'failed';
@@ -188,6 +197,7 @@ export function createBridge(
 
   const sender = createSender({
     call: call => ha.call(call),
+    failures: () => ha.failures(),
     known: id => devices.get(id),
     read: async id => {
       const known = devices.get(id);
@@ -355,11 +365,12 @@ export function createBridge(
       const started = Date.now();
       const last: LastCommand = { action: String(action), params, startedAt: started };
       commands.set(device.id, last);
+      let refused = false;
       const finish = (arrived: Confirmed): Confirmed => {
         const now = devices.get(device.id) ?? device;
         const asked = (params ?? {}) as Record<string, unknown>;
-        let reason: string | undefined;
-        if (now.kind === 'music') {
+        let reason = refused ? REFUSED : undefined;
+        if (!reason && now.kind === 'music') {
           if (arrived === false) reason = musicFailure(now, String(action), asked);
           else if (action === 'play') reason = wrongPlaylist(now, asked);
         }
@@ -373,6 +384,7 @@ export function createBridge(
         return { confirmed: true, pending: false, ms: 0, values: device.state.values };
       }
 
+      job.onRefused = () => (refused = true);
       const outcome = sender.send(job).then(arrived => {
         const confirmed = finish(arrived);
         if (confirmed === false && scene && scenes.get(device.id) === scene) {
@@ -381,8 +393,9 @@ export function createBridge(
         const reason = last.end?.reason;
         return { confirmed, pending: false, ...(reason && { reason }) };
       });
-      // Chi conferma dopo minuti non fa aspettare la pagina: l'esito lo legge poi.
-      const wait = job.slowMs ? Math.min(SLOW_REPLY_MS, replyMs) : replyMs;
+      // Chi conferma dopo minuti non fa aspettare la pagina, e nemmeno chi non riporta il proprio
+      // stato (gli Echo): se Amazon rifiuta si sa dopo 10 s. L'esito la pagina lo legge poi.
+      const wait = job.slowMs || job.same ? Math.min(SLOW_REPLY_MS, replyMs) : replyMs;
       let timer: NodeJS.Timeout | undefined;
       const late = new Promise<{ confirmed: false; pending: boolean }>(resolve => {
         timer = setTimeout(() => resolve({ confirmed: false, pending: true }), wait);
