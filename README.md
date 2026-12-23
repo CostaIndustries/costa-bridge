@@ -38,7 +38,7 @@ Azioni ammesse (`src/catalog.ts`):
 - aspirapolvere: `start`, `pause`, `stop`, `return_to_base`, `locate`, `clean_rooms {rooms: "1,3"}`,
   `clean_spot {x, y}` e `clean_zone {x0, y0, x1, y1}` in pixel della mappa;
 - Alexa: `list_add {list, item}`, `list_done {list, item, on}`, `list_remove {list, item}`;
-- musica (`device`: `music`): `play {target, title}`, `media {command}`, `set_volume {value}`;
+- musica (`device`: `music`): `play {target, title, playlist?}` (`playlist`: titolo intero, per verificare quale è partita), `media {command}`, `set_volume {value}`;
 - tutti: `set_feature {feature, value}`.
 
 ### Funzioni

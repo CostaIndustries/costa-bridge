@@ -4,7 +4,7 @@ import { slotNow, SLOTS, weatherGroup } from './ambient.ts';
 import { commandJob } from './commands.ts';
 import { buildDevices, type BridgeDevice, type HaEntity, type HaState } from './devices.ts';
 import { measures, states as stateValues, inItalian } from './features.ts';
-import { musicFailure, musicTargets, musicVolume } from './music.ts';
+import { musicFailure, wrongPlaylist, musicTargets, musicVolume } from './music.ts';
 import { createSender, type Confirmed, type Job, type ServiceCall, type Timing } from './sender.ts';
 import { smartLightJobs } from './smart-light.ts';
 import type { Feature } from './contract.ts';
@@ -355,13 +355,17 @@ export function createBridge(
       const started = Date.now();
       const last: LastCommand = { action: String(action), params, startedAt: started };
       commands.set(device.id, last);
-      const finish = (confirmed: Confirmed) => {
+      const finish = (arrived: Confirmed): Confirmed => {
         const now = devices.get(device.id) ?? device;
-        const reason =
-          confirmed === false && now.kind === 'music'
-            ? musicFailure(now, String(action), (params ?? {}) as Record<string, unknown>)
-            : undefined;
+        const asked = (params ?? {}) as Record<string, unknown>;
+        let reason: string | undefined;
+        if (now.kind === 'music') {
+          if (arrived === false) reason = musicFailure(now, String(action), asked);
+          else if (action === 'play') reason = wrongPlaylist(now, asked);
+        }
+        const confirmed = reason ? false : arrived;
         last.end = { confirmed, at: Date.now(), values: now.state.values, reason };
+        return confirmed;
       };
       // `set_auto` cambia solo il bridge: non c'è nulla da aspettare.
       if (!job) {
@@ -369,8 +373,8 @@ export function createBridge(
         return { confirmed: true, pending: false, ms: 0, values: device.state.values };
       }
 
-      const outcome = sender.send(job).then(confirmed => {
-        finish(confirmed);
+      const outcome = sender.send(job).then(arrived => {
+        const confirmed = finish(arrived);
         if (confirmed === false && scene && scenes.get(device.id) === scene) {
           scenes.delete(device.id);
         }

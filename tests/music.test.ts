@@ -16,7 +16,14 @@ function house({
   bounces = 0,
   options = {},
 } = {}) {
-  const real = { state: 'paused', source: 'Ovunque', track: 1, position: 40, volume: 0.3 };
+  const real = {
+    state: 'paused',
+    source: 'Ovunque',
+    track: 1,
+    position: 40,
+    volume: 0.3,
+    playlist: undefined as string | undefined,
+  };
   let readAt = Date.now();
   const readNow = () => {
     shown = { ...real };
@@ -61,6 +68,7 @@ function house({
                 media_position: shown.position,
                 media_position_updated_at: new Date(readAt).toISOString(),
                 volume_level: shown.volume,
+                media_playlist: shown.playlist,
               },
             }
           : {
@@ -175,6 +183,23 @@ test('la musica che torna sull’altoparlante di prima non passa per riuscita', 
   });
   assert.equal(lost.confirmed, false);
   assert.equal('reason' in lost && lost.reason, 'La musica sta suonando su Ovunque');
+});
+
+test('se parte un’altra playlist lo dice, senza ripetere l’avvio', async () => {
+  const play = async (started: string | undefined, playlist?: string) => {
+    const h = await start();
+    h.real.playlist = started;
+    const params = { target: 'Ovunque', title: 'la playlist Mattina', playlist };
+    const { confirmed } = await h.bridge.command('music', 'play', params);
+    assert.equal(h.calls.length, 1);
+    return [confirmed, h.bridge.music().command?.reason];
+  };
+  assert.deepEqual(await play('Mattina 🔥', 'Mattina 🔥'), [true, undefined]);
+  const reason = 'È partita un’altra playlist: Mattina Jazz';
+  assert.deepEqual(await play('Mattina Jazz', 'Mattina 🔥'), [false, reason]);
+  // Delle playlist create da Spotify il nome non si legge: nessun falso allarme.
+  assert.deepEqual(await play(undefined, 'Mattina 🔥'), [true, undefined]);
+  assert.deepEqual(await play('Mattina Jazz'), [true, undefined]);
 });
 
 test('il volume vero è quello dell’Echo che suona, anche se Spotify ne riporta un altro', async () => {

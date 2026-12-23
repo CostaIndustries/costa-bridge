@@ -157,6 +157,8 @@ function mainValues(kind: DeviceKind, { state, attributes }: HaState): Values {
       player: ['playing', 'paused'].includes(state) ? state : null,
       title: attributes.media_title ?? null,
       artist: attributes.media_artist ?? null,
+      // Assente per quelle create da Spotify: Home Assistant non ne legge il nome.
+      ...(kind === 'music' && { playlist: attributes.media_playlist ?? null }),
     };
   }
   // Di un apparecchio senza controllo dedicato parlano le sue funzioni.
