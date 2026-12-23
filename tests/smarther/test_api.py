@@ -84,3 +84,12 @@ async def test_a_refused_token_asks_for_a_new_access(hass):
     api = NetatmoApi(async_get_clientsession(hass), token, lambda *_, **__: None)
     with pytest.raises(AccessError):
         await api.request("homesdata")
+
+
+async def test_webhooks(api, aioclient_mock):
+    url = "https://api.netatmo.com/webhooks/v1"
+    aioclient_mock.get(url, json={"body": [{"url": "https://casa.example/n"}]})
+    aioclient_mock.post(url, json={"status": "ok"})
+    assert await api.webhooks() == ["https://casa.example/n"]
+    await api.add_webhook("https://altra.example/n")
+    assert aioclient_mock.mock_calls[-1][2] == {"url": "https://altra.example/n"}

@@ -15,13 +15,18 @@ from .state import BOOST, HOUSE_MODES, MANUAL, ROOM_MODES, State, find_home, par
 
 POLL_SECONDS = 60
 MAX_PAUSE_SECONDS = 300
+# Le notifiche arrivano a gruppi: una lettura vale per tutte quelle vicine.
+NOTIFIED_GAP_SECONDS = 2
 # Il limite è 500 l'ora: oltre questa soglia si fermano le letture periodiche, mai i comandi.
 HOURLY_READS = 300
+# Da qui in su le notifiche non anticipano più la lettura periodica.
+HOURLY_NOTIFIED = 200
 # Oltre questo tempo senza una lettura riuscita il termostato è «non raggiungibile».
 STALE_SECONDS = 15 * 60
 # Secondi dal comando. La prima lettura è immediata: Netatmo conferma di solito in meno di 1 s.
 CONFIRM_AT = (0, 2, 5, 10, 20, 40, 60)
 RETRY_SECONDS = 3
+WEBHOOK_SECONDS = 3600
 
 Goal = Callable[[State], bool]
 
@@ -34,6 +39,7 @@ class Thermostat:
         self._reading = asyncio.Lock()
         self._commanding = asyncio.Lock()
         self._confirming: asyncio.Task[None] | None = None
+        self._notified = asyncio.Event()
         self._read_at = 0.0
         self._failures = 0
         self._paused_until = 0.0
@@ -93,7 +99,7 @@ class Thermostat:
 
     async def run(self) -> None:
         while True:
-            await asyncio.sleep(POLL_SECONDS)
+            await self._wait()
             crowded = self._api.last_hour >= HOURLY_READS
             if crowded or time.monotonic() < self._paused_until:
                 self._record("netatmo", "read_skipped", last_hour=self._api.last_hour)
@@ -104,6 +110,34 @@ class Thermostat:
                 await self.read()
             except NetatmoError:
                 continue
+
+    def notified(self) -> None:
+        """Qualcosa è cambiato: Netatmo dice che cosa, ma vale solo ciò che si rilegge."""
+        self._notified.set()
+
+    async def _wait(self) -> None:
+        """Il turno periodico, anticipato da una notifica."""
+        try:
+            async with asyncio.timeout(POLL_SECONDS):
+                await self._notified.wait()
+                if self._api.last_hour >= HOURLY_NOTIFIED:
+                    await asyncio.sleep(POLL_SECONDS)
+                await asyncio.sleep(max(0, self._read_at + NOTIFIED_GAP_SECONDS - time.monotonic()))
+        except TimeoutError:
+            pass
+        self._notified.clear()
+
+    async def keep_webhook(self, url: str) -> None:
+        """Netatmo può dimenticare l'indirizzo delle notifiche: si ricontrolla ogni ora."""
+        while True:
+            try:
+                if url not in await self._api.webhooks():
+                    await self._api.add_webhook(url)
+                    self._record("netatmo", "webhook_added")
+            except NetatmoError as error:
+                # Restano le letture periodiche.
+                self._record("netatmo", "webhook_failed", error=str(error))
+            await asyncio.sleep(WEBHOOK_SECONDS)
 
     def close(self) -> None:
         if self._confirming:

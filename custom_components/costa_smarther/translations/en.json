@@ -50,6 +50,20 @@
           "description": "Per quanto tempo"
         }
       }
+    },
+    "receive_notification": {
+      "name": "Notifica di Netatmo",
+      "description": "Usata dal bridge quando Netatmo segnala un cambio",
+      "fields": {
+        "body": {
+          "name": "Corpo",
+          "description": "Testo originale ricevuto"
+        },
+        "signature": {
+          "name": "Firma",
+          "description": "Intestazione X-Netatmo-secret"
+        }
+      }
     }
   },
   "entity": {
@@ -99,6 +113,22 @@
         "boost": "Boost",
         "frost_guard": "Antigelo"
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Notifiche di Netatmo",
+        "data": {
+          "webhook_url": "Indirizzo pubblico"
+        },
+        "data_description": {
+          "webhook_url": "Dove il bridge riceve le notifiche. Vuoto: solo una lettura al minuto."
+        }
+      }
+    },
+    "error": {
+      "not_https": "L'indirizzo deve iniziare con https://"
     }
   }
 }

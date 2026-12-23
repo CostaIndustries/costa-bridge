@@ -1,5 +1,8 @@
 """L'integrazione dentro Home Assistant."""
 
+import hashlib
+import hmac
+import json
 from unittest.mock import patch
 
 import pytest
@@ -118,3 +121,49 @@ async def test_netatmo_down_at_start_is_retried(hass, entry, netatmo):
 async def test_without_keys_the_user_is_told(hass):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     assert result["reason"] == "missing_credentials"
+
+
+async def notify(hass, body, secret="chiave"):
+    signature = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+    return await hass.services.async_call(
+        DOMAIN,
+        "receive_notification",
+        {"body": body, "signature": signature},
+        blocking=True,
+        return_response=True,
+    )
+
+
+async def test_only_notifications_signed_by_netatmo_count(hass, running):
+    events = []
+    body = json.dumps(
+        {"push_type": "home_event_changed", "event_type": "therm_mode", "home_name": "Casa è mia"},
+        ensure_ascii=False,
+    )
+    with (
+        patch.object(running.runtime_data, "notified") as notified,
+        patch(
+            "custom_components.costa_smarther._record",
+            return_value=lambda *args, **data: events.append((args, data)),
+        ),
+    ):
+        assert await notify(hass, body, "un'altra") == {"accepted": False}
+        notified.assert_not_called()
+        assert await notify(hass, body) == {"accepted": True}
+        notified.assert_called_once()
+        assert await notify(hass, "[1]") == {"accepted": True}
+    assert events[1][1]["event"] == "therm_mode"
+    assert "mia" not in str(events)
+
+
+async def test_the_address_is_an_option(hass, running, netatmo):
+    flow = await hass.config_entries.options.async_init(running.entry_id)
+    flow = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"webhook_url": "http://casa.example"}
+    )
+    assert flow["errors"] == {"webhook_url": "not_https"}
+    await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"webhook_url": "https://casa.example/n"}
+    )
+    await hass.async_block_till_done()
+    assert netatmo.urls == ["https://casa.example/n"]
