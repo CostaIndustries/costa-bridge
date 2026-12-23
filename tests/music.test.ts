@@ -91,7 +91,10 @@ function house({
       if (name === 'send_text_command') {
         const from = real.source;
         real.state = 'playing';
-        real.source = / su (.+)$/.exec(String(data.text_command))?.[1] ?? String(data.device_id);
+        // Come il vero: senza un posto, chi suona in un gruppo riparte su tutto il gruppo.
+        real.source =
+          / su (.+)$/.exec(String(data.text_command))?.[1] ??
+          (from === 'Ovunque' ? from : String(data.device_id));
         // Visto dal vivo: risulta sul nuovo altoparlante, e poco dopo è di nuovo su quello di prima.
         if (bounces-- > 0) setTimeout(() => (real.source = from), 3);
       }
@@ -149,8 +152,8 @@ test('un solo flusso: Alexa avvia ovunque, poi i comandi vanno a Spotify', async
   assert.deepEqual(
     calls.map(({ data }) => [data.device_id, data.text_command]),
     [
-      ['Echo Dot Bagno', 'riproduci Queen da Spotify'],
-      ['Echo Dot Sala', 'riproduci Queen da Spotify'],
+      ['Echo Dot Bagno', 'riproduci Queen da Spotify su Echo Dot Bagno'],
+      ['Echo Dot Sala', 'riproduci Queen da Spotify su Echo Dot Sala'],
       ['Echo Dot Sala', 'riproduci Queen da Spotify su Facciamo festa'],
     ]
   );
