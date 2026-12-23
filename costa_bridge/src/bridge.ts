@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { slotAt, SLOTS, weatherGroup } from './ambient.ts';
 import { commandJob } from './commands.ts';
 import { buildDevices, type BridgeDevice, type HaEntity, type HaState } from './devices.ts';
-import { createSender, type Job, type ServiceCall, type Timing } from './sender.ts';
+import { createSender, type Confirmed, type Job, type ServiceCall, type Timing } from './sender.ts';
 import { smartLightJobs } from './smart-light.ts';
 import type { Store } from './store.ts';
 import type { Trace } from './trace.ts';
@@ -34,21 +34,46 @@ export class CommandError extends Error {
 
 // Il sito aspetta al massimo 18 s: oltre questo tempo si risponde e il lavoro prosegue da solo.
 const REPLY_MS = 15_000;
+// Un esito più vecchio non interessa più a chi apre la pagina.
+const KEEP_COMMAND_MS = 600_000;
+
+/** L'ultimo comando dato da una persona: la pagina lo ritrova anche dopo una ricarica. */
+interface LastCommand {
+  action: string;
+  params: unknown;
+  startedAt: number;
+  /** Assente finché il comando è in corso. */
+  end?: { confirmed: Confirmed; at: number; values: BridgeDevice['state']['values'] };
+}
 
 export function createBridge(
   ha: HomeAssistant,
   store: Store,
   {
     replyMs = REPLY_MS,
+    keepCommandMs = KEEP_COMMAND_MS,
     trace = () => {},
     ...timing
-  }: Partial<Timing> & { replyMs?: number; trace?: Trace } = {}
+  }: Partial<Timing> & { replyMs?: number; keepCommandMs?: number; trace?: Trace } = {}
 ) {
   let devices = new Map<string, BridgeDevice>();
   let weather: string | null = null;
   let readAt: string | null = null;
   const applied = new Map<string, string>();
   const scenes = new Map<string, string>();
+  const commands = new Map<string, LastCommand>();
+
+  /** Durate e non orari: l'orologio di chi legge può essere diverso. */
+  function lastCommand(id: string) {
+    const last = commands.get(id);
+    if (!last) return undefined;
+    const { action, params, startedAt, end } = last;
+    if (!end) return { action, params, status: 'applying', ms: Date.now() - startedAt };
+    if (Date.now() - end.at > keepCommandMs) return undefined;
+    const { confirmed, at, values } = end;
+    const status = confirmed === null ? 'unverifiable' : confirmed ? 'confirmed' : 'failed';
+    return { action, params, status, ms: at - startedAt, values };
+  }
 
   async function refresh() {
     const [entities, states] = await Promise.all([ha.entities(), ha.states()]);
@@ -89,7 +114,7 @@ export function createBridge(
             return {
               ...device,
               manual: manual.has(device.id),
-              delivery: sender.delivery(device.id),
+              command: lastCommand(device.id),
               state: {
                 ...state,
                 values: scene ? { ...state.values, scene } : state.values,
@@ -127,11 +152,21 @@ export function createBridge(
       const scene = action === 'apply_scene' ? (params as { scene: string }).scene : null;
       if (scene) scenes.set(device.id, scene);
       else if (action === 'set_auto' || action === 'set_tone') scenes.delete(device.id);
-      // `set_auto` cambia solo il bridge: non c'è nulla da aspettare.
-      if (!job) return { confirmed: true, pending: false, ms: 0, values: device.state.values };
-
       const started = Date.now();
+      const last: LastCommand = { action: String(action), params, startedAt: started };
+      commands.set(device.id, last);
+      const finish = (confirmed: Confirmed) => {
+        const { values } = (devices.get(device.id) ?? device).state;
+        last.end = { confirmed, at: Date.now(), values };
+      };
+      // `set_auto` cambia solo il bridge: non c'è nulla da aspettare.
+      if (!job) {
+        finish(true);
+        return { confirmed: true, pending: false, ms: 0, values: device.state.values };
+      }
+
       const outcome = sender.send(job).then(confirmed => {
+        finish(confirmed);
         if (confirmed === false && scene && scenes.get(device.id) === scene) {
           scenes.delete(device.id);
         }
